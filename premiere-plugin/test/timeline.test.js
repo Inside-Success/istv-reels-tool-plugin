@@ -133,3 +133,52 @@ test("caption timing joins pieces that touch, so a word across a file change is 
     { startSec: 2000, endSec: 2010, role: "PAYOFF" },
   ]);
 });
+
+// ── every track: the whole edit cut into the reel ─────────────────────────────
+const EDIT = timeline.normalizeLayout({
+  id: "edit-1",
+  name: "Edited documentary",
+  durationSec: 120,
+  videoTracks: [
+    { index: 0, clips: [Object.assign(clip("/m/cam.mov", 0, 120, 100), { index: 0 })] },
+    { index: 1, clips: [
+      Object.assign(clip("/m/broll_kitchen.mov", 10, 16, 3), { index: 0 }),
+      Object.assign(clip("/m/photo.jpg", 40, 45, 0), { index: 1 }),
+      Object.assign(clip("/m/slowmo.mov", 60, 66, 0, { speed: 0.5 }), { index: 2 }),
+    ] },
+    { index: 2, clips: [Object.assign(clip("", 11, 14, 0, { name: "Lower third" }), { index: 0 })] },
+  ],
+  audioTracks: [
+    { index: 0, clips: [Object.assign(clip("/m/cam.mov", 0, 120, 100), { index: 0 })] },
+    { index: 1, clips: [Object.assign(clip("/m/music.wav", 0, 120, 30), { index: 0 })] },
+    { index: 2, clips: [Object.assign(clip("/m/vo.wav", 42, 50, 0), { index: 0 })] },
+    { index: 3, muted: true, clips: [Object.assign(clip("/m/scratch.wav", 0, 120, 0), { index: 0 })] },
+  ],
+});
+
+test("every track under a reel's spans is placed on the reel's clock, on its own track", () => {
+  // Two spans: 9s-17s (B-roll and a lower third over the interview) then 41s-44s (a photo and voiceover).
+  const out = timeline.everyTrackPieces([{ startSec: 9, endSec: 17 }, { startSec: 41, endSec: 44 }], EDIT);
+  assert.deepEqual(out.video, [
+    { track: 0, clipIndex: 0, name: "cam.mov", mediaPath: "/m/cam.mov", atSec: 0, srcInSec: 109, srcOutSec: 117 },
+    { track: 1, clipIndex: 0, name: "broll_kitchen.mov", mediaPath: "/m/broll_kitchen.mov", atSec: 1, srcInSec: 3, srcOutSec: 9 },
+    { track: 2, clipIndex: 0, name: "Lower third", mediaPath: "", atSec: 2, srcInSec: 0, srcOutSec: 3 },
+    { track: 0, clipIndex: 0, name: "cam.mov", mediaPath: "/m/cam.mov", atSec: 8, srcInSec: 141, srcOutSec: 144 },
+    { track: 1, clipIndex: 1, name: "photo.jpg", mediaPath: "/m/photo.jpg", atSec: 8, srcInSec: 1, srcOutSec: 4 },
+  ]);
+  assert.deepEqual(out.audio, [
+    { track: 0, clipIndex: 0, name: "cam.mov", mediaPath: "/m/cam.mov", atSec: 0, srcInSec: 109, srcOutSec: 117 },
+    { track: 1, clipIndex: 0, name: "music.wav", mediaPath: "/m/music.wav", atSec: 0, srcInSec: 39, srcOutSec: 47 },
+    { track: 0, clipIndex: 0, name: "cam.mov", mediaPath: "/m/cam.mov", atSec: 8, srcInSec: 141, srcOutSec: 144 },
+    { track: 1, clipIndex: 0, name: "music.wav", mediaPath: "/m/music.wav", atSec: 8, srcInSec: 71, srcOutSec: 74 },
+    { track: 2, clipIndex: 0, name: "vo.wav", mediaPath: "/m/vo.wav", atSec: 9, srcInSec: 0, srcOutSec: 2 },
+  ]);
+  // The muted scratch track is left out and said so, once.
+  assert.deepEqual(out.skipped, [{ kind: "audio", track: "A4", name: "scratch.wav", reason: "is on a muted track" }]);
+});
+
+test("a clip with a speed change is skipped rather than placed at the wrong speed", () => {
+  const out = timeline.everyTrackPieces([{ startSec: 60, endSec: 64 }], EDIT);
+  assert.equal(out.video.some((p) => p.name === "slowmo.mov"), false);
+  assert.deepEqual(out.skipped.filter((s) => s.kind === "video"), [{ kind: "video", track: "V2", name: "slowmo.mov", reason: "has a speed change" }]);
+});

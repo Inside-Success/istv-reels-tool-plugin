@@ -54,32 +54,54 @@ function clip(it, startSec, endSec, inSec) {
 function track(name, clips, log, label) {
   const items = clips.slice();
   const c = coll(items, "numItems");
+  const reindex = () => { Object.keys(c).forEach((k) => delete c[k]); items.forEach((it, i) => (c[i] = it)); };
   const place = (how) => (it, time) => {
     log.push({ track: label, how, file: it.getMediaPath(), at: +time.seconds.toFixed(3), in: +it._in.toFixed(3), out: +it._out.toFixed(3) });
-    items.push(clip(it, time.seconds, time.seconds + it._out - it._in, it._in));
+    const placed = clip(it, time.seconds, time.seconds + it._out - it._in, it._in);
+    placed.setSelected = () => {};
+    placed.remove = () => { log.push({ track: label, how: "remove", file: it.getMediaPath() }); items.splice(items.indexOf(placed), 1); reindex(); };
+    items.push(placed);
   };
   return { name, clips: c, isMuted: () => false, insertClip: place("insert"), overwriteClip: place("overwrite") };
 }
 function sequence(id, name, durationSec, video, audio, log) {
+  const v = video.map((c, i) => track("Video " + (i + 1), c, log, "V" + (i + 1)));
+  const a = audio.map((c, i) => track("Audio " + (i + 1), c, log, "A" + (i + 1)));
   return {
     sequenceID: id, name, end: String(durationSec * TICKS),
-    videoTracks: coll(video.map((c, i) => track("Video " + (i + 1), c, log, "V" + (i + 1))), "numTracks"),
-    audioTracks: coll(audio.map((c, i) => track("Audio " + (i + 1), c, log, "A" + (i + 1))), "numTracks"),
+    videoTracks: coll(v, "numTracks"),
+    audioTracks: coll(a, "numTracks"),
+    // Like Premiere, placing a video clip also lays its own sound on the audio
+    // track of the same number (when the file has sound).
+    _linkSound: v.forEach((vt, i) => {
+      const put = vt.overwriteClip;
+      vt.overwriteClip = (it, time) => {
+        put(it, time);
+        if (a[i] && !/\.(png|jpg)$/i.test(it.getMediaPath())) a[i].overwriteClip(it, time);
+      };
+    }),
+    // QE's addTracks, as the reel build uses it to match the edit's track count.
+    addTracks(nv, _vAfter, na) {
+      for (let i = 0; i < nv; i++) v.push(track("Video " + (v.length + 1), [], log, "V" + (v.length + 1)));
+      for (let i = 0; i < na; i++) a.push(track("Audio " + (a.length + 1), [], log, "A" + (a.length + 1)));
+    },
+    unlinkSelection: () => log.push({ how: "unlink" }),
     getSettings: () => ({}), setSettings: () => {}, markers: { createMarker: () => ({}) }, projectItem: { moveBin: () => {} },
   };
 }
-function makeHost() {
+function makeHost({ withBroll = false } = {}) {
   const log = [];
   const cam1 = item("camA_01.mov", "/m/camA_01.mov");
   const cam2 = item("camA_02.mov", "/m/camA_02.mov");
   const rec = item("recorder.wav", "/m/recorder.wav");
+  const broll = item("broll.mov", "/m/broll.mov");
   const session = sequence("seq-1", "Maya Interview", 3600,
-    [[clip(cam1, 0, 1800, 10), clip(cam2, 1800, 3600, 0)]],
+    [[clip(cam1, 0, 1800, 10), clip(cam2, 1800, 3600, 0)], withBroll ? [clip(broll, 1797, 1801, 20)] : []],
     [[clip(cam1, 0, 1800, 10), clip(cam2, 1800, 3600, 0)], [clip(rec, 0, 3600, 42.5)], []], log);
   const oldReel = sequence("seq-2", "Reel 01 - Old", 30, [[]], [[]], log);
   const sequences = [session, oldReel];
   const project = {
-    rootItem: { children: coll([cam1, cam2, rec], "numItems"), createBin: (name) => ({ name, type: 2, children: coll([], "numItems"), moveBin() {} }) },
+    rootItem: { children: coll([cam1, cam2, rec, broll], "numItems"), createBin: (name) => ({ name, type: 2, children: coll([], "numItems"), moveBin() {} }) },
     sequences: coll(sequences, "numSequences"),
     activeSequence: session,
     importFiles() {},
@@ -92,7 +114,7 @@ function makeHost() {
   };
   const sandbox = {
     app: { project, enableQE() {}, version: "25.0 test", appName: "Premiere Pro" },
-    qe: { project: { newSequence: (name) => project.createNewSequence(name) } },
+    qe: { project: { newSequence: (name) => project.createNewSequence(name), getActiveSequence: () => project.activeSequence } },
     ProjectItemType: { BIN: 2, CLIP: 1 },
     Time: function Time() { this.seconds = 0; this.ticks = "0"; },
     ISTV_Captions: { apply: () => ({ mode: "karaoke", count: 0 }) },
@@ -138,8 +160,8 @@ function makeElement(tagName) {
   return el;
 }
 
-function bootPanel({ withoutSequenceApi = false } = {}) {
-  const host = makeHost();
+function bootPanel({ withoutSequenceApi = false, withBroll = false } = {}) {
+  const host = makeHost({ withBroll });
   if (withoutSequenceApi) {
     // An older host script / Premiere build with no way to list sequences.
     delete host.sandbox.ISTV.listSequences;
@@ -275,4 +297,37 @@ test("when sequences cannot be listed, the panel falls back to the single clip i
   assert.match(panel.el("sourceLine").innerHTML, /\/m\/camA_01\.mov/);
   assert.equal(panel.el("generateBtn").disabled, false);
   assert.ok(panel.hostCalls.indexOf("ISTV.getActiveSource") !== -1);
+});
+
+test("with Cut every track ticked, the reel carries B-roll and every audio track, each on its own track", async () => {
+  const panel = bootPanel({ withBroll: true });
+  await panel.ready();
+  await settle();
+  const file = path.join(SANDBOX, "every-track.json");
+  fs.writeFileSync(file, JSON.stringify(TRANSCRIPT));
+  panel.el("transcriptMode").value = "file";
+  panel.el("transcriptMode").listeners.change();
+  panel.el("transcriptFileInput").listeners.change({ target: { files: [{ path: file }], value: "x" } });
+  await panel.el("generateBtn").listeners.click();
+  await settle();
+
+  panel.el("everyTrack").checked = true;
+  panel.host.log.length = 0;
+  await panel.el("buildAllBtn").listeners.click();
+  await settle();
+  const log = panel.host.log;
+  const placedOn = (label) => log.filter((e) => e.track === label && e.how === "overwrite").map((e) => [e.file, e.at, e.in, e.out]);
+  // The reel runs 1794.9s-1805.2s of the edit. V1: both camera files across the change at 1800s.
+  assert.deepEqual(placedOn("V1"), [["/m/camA_01.mov", 0, 1804.9, 1810], ["/m/camA_02.mov", 5.1, 0, 5.2]]);
+  // V2: the B-roll that sits over 1797s-1801s, at 2.1s into the reel.
+  assert.deepEqual(placedOn("V2"), [["/m/broll.mov", 2.1, 20, 24]]);
+  // The sound video placement brought in is removed, then the edit's audio tracks are laid as they are.
+  assert.ok(log.some((e) => e.how === "remove"));
+  assert.deepEqual(placedOn("A2"), [["/m/recorder.wav", 0, 1837.4, 1847.7]]);
+  assert.deepEqual(placedOn("A1").slice(-2), [["/m/camA_01.mov", 0, 1804.9, 1810], ["/m/camA_02.mov", 5.1, 0, 5.2]]);
+  // Nothing extra is left on the audio tracks: A1 holds the two camera clips, A2 the recorder.
+  const reel = panel.host.project.activeSequence;
+  assert.equal(reel.audioTracks[0].clips.numItems, 2);
+  assert.equal(reel.audioTracks[1].clips.numItems, 1);
+  assert.equal(reel.videoTracks[1].clips.numItems, 1);
 });

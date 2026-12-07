@@ -237,6 +237,16 @@ files is handled as one timeline.
   last audio track and the picture clip's own audio stays above it for the
   editor to mute.
 
+- **Cut every track** (ticked by default). Each reel carries the whole edit
+  under its moments: every clip on every video and audio track (interview
+  camera, B-roll, photos, titles and graphics, music, voiceover), each on the
+  same track number it has in the sequence, trimmed to the reel. Placing video
+  makes Premiere lay each clip's own sound too, so the reel's audio tracks are
+  cleared and then laid exactly as in the edit. Clips with a speed change,
+  disabled clips and muted audio tracks are skipped. Colour, effects,
+  keyframes and transitions are not copied. Untick to cut only the main
+  picture and the chosen audio.
+
 What cannot be read is reported, not guessed: nested sequences, multicam source
 sequences, clips with a speed change, disabled clips and offline media. Use the
 sequence that holds the original clips, or a transcript file.

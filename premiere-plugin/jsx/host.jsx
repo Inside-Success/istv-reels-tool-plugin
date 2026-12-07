@@ -314,7 +314,11 @@ ISTV = (function () {
     for (var t = 0; t < tracks.numTracks; t++) {
       var track = tracks[t];
       var clips = [];
-      for (var i = 0; i < track.clips.numItems; i++) clips.push(describeClip(track.clips[i]));
+      for (var i = 0; i < track.clips.numItems; i++) {
+        var described = describeClip(track.clips[i]);
+        described.index = i; // where it sits in track.clips, so a build can reach this exact clip again
+        clips.push(described);
+      }
       var muted = false;
       var name = "";
       try { muted = !!track.isMuted(); } catch (e1) {}
@@ -508,7 +512,23 @@ ISTV = (function () {
     var placed = [];
     var separateAudio = 0;
     var itemsByPath = {};
-    for (var s = 0; s < reel.segments.length; s++) {
+    var everyTrack = null;
+    if (reel.everyTrack && payload.sourceSequenceId) {
+      var sourceSeq = findSequenceById(payload.sourceSequenceId);
+      if (sourceSeq) everyTrack = placeEveryTrack(seq, sourceSeq, reel.everyTrack, warnings, seqName);
+      else warnings.push(seqName + ": the source sequence was not found, so only the main picture was cut.");
+    }
+    if (everyTrack) {
+      // The whole edit is already placed track by track; the reel runs for the spans' total length.
+      for (var es = 0; es < reel.segments.length; es++) {
+        var espan = reel.segments[es];
+        var edur = Math.max(0, espan.endSec - espan.startSec);
+        if (edur <= 0) continue;
+        placed.push({ at: playhead, dur: edur, span: espan });
+        playhead += edur;
+      }
+    }
+    for (var s = 0; !everyTrack && s < reel.segments.length; s++) {
       var span = reel.segments[s];
       var dur = Math.max(0, span.endSec - span.startSec);
       if (dur <= 0) continue;
@@ -545,8 +565,16 @@ ISTV = (function () {
       );
     }
 
-    // Apply the 9:16 reframe to every placed video clip (uniform per reel).
-    applyReframeToTrack(vTrack, reel.reframe || {}, master, canvas, warnings);
+    // Apply the 9:16 reframe to every placed video clip (uniform per reel). With
+    // every track placed, each video track is reframed, except clips with no media
+    // file (titles and graphics), which are already laid out for the frame.
+    if (everyTrack) {
+      for (var vt = 0; vt < seq.videoTracks.numTracks; vt++) {
+        applyReframeToTrack(seq.videoTracks[vt], reel.reframe || {}, master, canvas, warnings, true);
+      }
+    } else {
+      applyReframeToTrack(vTrack, reel.reframe || {}, master, canvas, warnings);
+    }
 
     // Captions. Primary path is xmlText (FCP XML import — see captions.jsx);
     // it covers both "native" (one clip per cue) and "karaoke" (chunked pop)
@@ -580,8 +608,132 @@ ISTV = (function () {
       durationSec: Math.round(playhead * 100) / 100,
       segments: placed.length,
       separateAudio: separateAudio,
+      everyTrack: everyTrack,
       captions: captionResult,
     };
+  }
+
+  /**
+   * Cut the whole edit into the reel: every clip under the reel's spans, on the
+   * same track number it had in the source sequence (B-roll on V2 stays on V2,
+   * music on A2 stays on A2). The panel worked out the placements
+   * (js/timeline.js everyTrackPieces); this only places them.
+   *
+   * Video goes first. Placing a video clip also lays its own linked sound, which
+   * would land on audio tracks the edit may have used for music or nothing at
+   * all, so the reel's audio tracks are then cleared and the source sequence's
+   * audio tracks are laid exactly as they were.
+   *
+   * Returns { video, audio, missing } counts, or null when nothing could be placed
+   * (the caller then falls back to cutting the main picture only).
+   */
+  function placeEveryTrack(seq, sourceSeq, pieces, warnings, seqName) {
+    var counts = { video: 0, audio: 0, missing: 0 };
+    var needV = maxTrack(pieces.video) + 1;
+    var needA = maxTrack(pieces.audio) + 1;
+    ensureTracks(seq, needV, needA, warnings, seqName);
+
+    placeKind(seq.videoTracks, sourceSeq.videoTracks, pieces.video || [], "video");
+    var videoPlaced = countClips(seq.videoTracks);
+    unlinkAll(seq);
+    clearTracks(seq.audioTracks, warnings, seqName);
+    if (countClips(seq.videoTracks) < videoPlaced) {
+      // Removing the linked sound took the picture with it on this build: put the
+      // picture back and leave its sound, rather than lose the picture.
+      counts.video = 0;
+      placeKind(seq.videoTracks, sourceSeq.videoTracks, pieces.video || [], "video");
+      warnings.push(seqName + ": B-roll clips' own sound could not be removed separately and may play under the edit's audio. Check the audio tracks.");
+    }
+    placeKind(seq.audioTracks, sourceSeq.audioTracks, pieces.audio || [], "audio");
+
+    if (counts.missing) {
+      warnings.push(seqName + ": " + counts.missing + " clip(s) could not be placed (not enough tracks in the reel, or the clip could not be read). Check the reel against the edit.");
+    }
+    warnings.push(seqName + ": every track was cut in (" + counts.video + " video, " + counts.audio + " audio clips). Colour, effects and transitions are not copied; re-apply them where needed.");
+    return counts.video + counts.audio ? counts : null;
+
+    function placeKind(reelTracks, sourceTracks, list, kind) {
+      for (var i = 0; i < list.length; i++) {
+        var p = list[i];
+        try {
+          if (p.track >= reelTracks.numTracks || p.track >= sourceTracks.numTracks) { counts.missing++; continue; }
+          var srcTrack = sourceTracks[p.track];
+          var clip = srcTrack.clips[p.clipIndex];
+          var item = clip ? clip.projectItem : null;
+          if (!item) { counts.missing++; continue; }
+          setItemInOut(item, p.srcInSec, p.srcOutSec);
+          reelTracks[p.track].overwriteClip(item, timeAt(p.atSec));
+          counts[kind]++;
+        } catch (e) {
+          counts.missing++;
+        }
+      }
+    }
+  }
+
+  function maxTrack(list) {
+    var m = -1;
+    for (var i = 0; list && i < list.length; i++) if (list[i].track > m) m = list[i].track;
+    return m;
+  }
+
+  /** Add video/audio tracks to the reel when the edit uses more than the preset has. */
+  function ensureTracks(seq, needV, needA, warnings, seqName) {
+    var addV = Math.max(0, needV - seq.videoTracks.numTracks);
+    var addA = Math.max(0, needA - seq.audioTracks.numTracks);
+    if (!addV && !addA) return;
+    try {
+      app.enableQE();
+      var qs = qe.project.getActiveSequence();
+      // QE addTracks(videoCount, videoAfterIndex, audioCount, audioType, audioAfterIndex).
+      // audioType 1 = stereo.
+      qs.addTracks(addV, seq.videoTracks.numTracks, addA, 1, seq.audioTracks.numTracks);
+    } catch (e) {
+      /* reported below */
+    }
+    if (seq.videoTracks.numTracks < needV || seq.audioTracks.numTracks < needA) {
+      warnings.push(seqName + ": the edit uses " + needV + " video / " + needA + " audio tracks and the reel has fewer; clips on the extra tracks were left out.");
+    }
+  }
+
+  function countClips(tracks) {
+    var n = 0;
+    for (var t = 0; t < tracks.numTracks; t++) n += tracks[t].clips.numItems;
+    return n;
+  }
+
+  /** Unlink every clip in the reel so its sound can be removed without its picture. */
+  function unlinkAll(seq) {
+    try {
+      var groups = [seq.videoTracks, seq.audioTracks];
+      for (var g = 0; g < groups.length; g++) {
+        for (var t = 0; t < groups[g].numTracks; t++) {
+          var clips = groups[g][t].clips;
+          for (var c = 0; c < clips.numItems; c++) clips[c].setSelected(true, false);
+        }
+      }
+      if (typeof seq.unlinkSelection === "function") seq.unlinkSelection();
+      for (var g2 = 0; g2 < groups.length; g2++) {
+        for (var t2 = 0; t2 < groups[g2].numTracks; t2++) {
+          var clips2 = groups[g2][t2].clips;
+          for (var c2 = 0; c2 < clips2.numItems; c2++) clips2[c2].setSelected(false, false);
+        }
+      }
+    } catch (e) {
+      /* older builds: clearTracks still runs, and the picture is put back if it went too */
+    }
+  }
+
+  /** Remove every clip from the reel's audio tracks (the linked sound video placement brought in). */
+  function clearTracks(tracks, warnings, seqName) {
+    var failed = 0;
+    for (var t = 0; t < tracks.numTracks; t++) {
+      var clips = tracks[t].clips;
+      for (var c = clips.numItems - 1; c >= 0; c--) {
+        try { clips[c].remove(false, false); } catch (e) { failed++; }
+      }
+    }
+    if (failed) warnings.push(seqName + ": could not clear " + failed + " auto-placed sound clip(s); B-roll sound may play under the edit's audio. Check and delete it.");
   }
 
   /**
@@ -700,7 +852,7 @@ ISTV = (function () {
    * bottom). zoom multiplies the fill scale. This mirrors the FFmpeg engine's
    * cover+crop semantics so reels frame the same as the old pipeline.
    */
-  function applyReframeToTrack(vTrack, reframe, master, canvas, warnings) {
+  function applyReframeToTrack(vTrack, reframe, master, canvas, warnings, mediaOnly) {
     var srcW = 0, srcH = 0;
     try {
       var vi = master.getFootageInterpretation ? null : null;
@@ -720,6 +872,12 @@ ISTV = (function () {
 
     for (var c = 0; c < vTrack.clips.numItems; c++) {
       var clip = vTrack.clips[c];
+      if (mediaOnly) {
+        // Titles and graphics have no media file and are already laid out for the frame.
+        var hasMedia = false;
+        try { hasMedia = !!(clip.projectItem && clip.projectItem.getMediaPath && clip.projectItem.getMediaPath()); } catch (eM) {}
+        if (!hasMedia) continue;
+      }
       var motion = findComponent(clip, "Motion");
       if (!motion) continue;
       setProp(motion, ["Scale"], scalePct);

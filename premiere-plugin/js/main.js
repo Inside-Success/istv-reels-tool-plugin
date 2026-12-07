@@ -376,6 +376,7 @@ const els = {
   speaker: $("speaker"),
   numReels: $("numReels"),
   twoPerson: $("twoPerson"),
+  everyTrack: $("everyTrack"),
   forceTranscribe: $("forceTranscribe"),
   generateBtn: $("generateBtn"),
   transcriptModal: $("transcriptModal"),
@@ -1339,7 +1340,12 @@ async function buildReels(reels) {
     const trueFps = await resolveTrueFps();
 
     const meta = state.source.meta || {};
+    // Cut the whole edit (every video and audio track) when the source is a
+    // sequence and the box is ticked; otherwise only the main picture, as before.
+    const cutEveryTrack = sourceIsSequence() && !!(els.everyTrack && els.everyTrack.checked);
+    const everyTrackOf = (r) => (cutEveryTrack ? timeline.everyTrackPieces(r.segments, state.source.layout) : null);
     const payload = {
+      sourceSequenceId: cutEveryTrack ? state.source.sequenceId : "",
       sourcePath: state.source.path,
       canvas: DEFAULT_CANVAS,
       fps: trueFps || (meta.fps && meta.fps > 0 ? meta.fps : 0), // match the reel sequence to the source fps
@@ -1357,6 +1363,7 @@ async function buildReels(reels) {
         index: r.index,
         title: r.title,
         segments: r.buildSegments || r.segments,
+        everyTrack: everyTrackOf(r),
         reframe: { cropX: 0.5, cropY: 0.5, zoom: 1, srcW: meta.width || 1920, srcH: meta.height || 1080 },
         captionBlocks: r.captionBlocks,
         // Both pre-rendered from the JSON caption master (§2/§6) so Premiere

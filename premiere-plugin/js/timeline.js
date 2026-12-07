@@ -57,6 +57,9 @@ function normalizeClip(raw) {
     speed,
     isSequence: !!(raw && raw.isSequence),
     disabled: !!(raw && raw.disabled),
+    // Position in the host's track.clips list (-1 when the host did not say), so a
+    // build can take this exact clip, with its project item, from the sequence.
+    clipIndex: raw && raw.index != null ? num(raw.index, -1) : -1,
   };
 }
 
@@ -397,7 +400,65 @@ function layoutFingerprint(layout, audioTrackIndex, statFn) {
   return hash.digest("hex").slice(0, 16);
 }
 
+const ms = (v) => Math.round(v * 1000) / 1000;
+
+/**
+ * Every clip on every track under a reel's spans, laid out on the reel's clock,
+ * so the reel carries the whole edit: interview camera, B-roll, images, graphics,
+ * music and voiceover, each on the same track number it had in the sequence.
+ *
+ * spans: the reel's pieces in SEQUENCE seconds, in playback order ({ startSec, endSec }).
+ * Returns { video: [...], audio: [...], skipped: [...] }. Each placement is
+ *   { track, clipIndex, name, mediaPath, atSec, srcInSec, srcOutSec }
+ * where atSec is the reel time it starts at and srcIn/srcOut the clip's own media
+ * time for that stretch. A clip only partly under a span is trimmed to the span.
+ * Disabled clips, clips with a speed change (they would play at the wrong speed)
+ * and clips on muted audio tracks are skipped and listed with the reason.
+ */
+function everyTrackPieces(spans, layout) {
+  const out = { video: [], audio: [], skipped: [] };
+  const seen = {};
+  const skip = (kind, track, clip, reason) => {
+    const key = kind + track.index + ":" + clip.clipIndex + ":" + reason;
+    if (seen[key]) return;
+    seen[key] = true;
+    out.skipped.push({ kind, track: track.label, name: clip.name, reason });
+  };
+  let at = 0;
+  (spans || []).forEach((span) => {
+    const a = num(span.startSec);
+    const b = num(span.endSec);
+    if (b - a <= MIN_PIECE_SEC) return;
+    [["video", layout.videoTracks], ["audio", layout.audioTracks]].forEach(([kind, tracks]) => {
+      tracks.forEach((track) => {
+        track.clips.forEach((clip) => {
+          const s = Math.max(a, clip.startSec);
+          const e = Math.min(b, clip.endSec);
+          if (e - s <= MIN_PIECE_SEC) return;
+          if (clip.disabled) return skip(kind, track, clip, "disabled");
+          if (Math.abs(clip.speed - 1) > 0.001) return skip(kind, track, clip, "has a speed change");
+          if (kind === "audio" && track.muted) return skip(kind, track, clip, "is on a muted track");
+          if (clip.clipIndex < 0) return skip(kind, track, clip, "could not be located in the sequence");
+          const srcIn = clip.inSec + (s - clip.startSec);
+          out[kind].push({
+            track: track.index,
+            clipIndex: clip.clipIndex,
+            name: clip.name,
+            mediaPath: clip.mediaPath,
+            atSec: ms(at + (s - a)),
+            srcInSec: ms(srcIn),
+            srcOutSec: ms(srcIn + (e - s)),
+          });
+        });
+      });
+    });
+    at += b - a;
+  });
+  return out;
+}
+
 module.exports = {
+  everyTrackPieces,
   normalizeLayout,
   audioTrackSummaries,
   defaultAudioTrack,

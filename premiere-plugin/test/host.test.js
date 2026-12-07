@@ -139,8 +139,9 @@ test("getSequenceLayout reports each track's clips with timeline and source time
   assert.equal(d.audioTracks.length, 3);
   assert.deepEqual(d.videoTracks[0].clips[0], {
     name: "camA_01.mov", mediaPath: "/m/camA_01.mov", isSequence: false, speed: 1, disabled: false,
-    startSec: 0, endSec: 1800, inSec: 10, outSec: 1810,
+    startSec: 0, endSec: 1800, inSec: 10, outSec: 1810, index: 0,
   });
+  assert.equal(d.audioTracks[2].clips[1].index, 1); // where each clip sits on its track, for the every-track build
   assert.equal(d.videoTracks[1].clips[0].mediaPath, ""); // a generated item has no file
   assert.equal(d.audioTracks[1].clips[0].inSec, 42.5);
   assert.equal(d.audioTracks[2].clips[0].isSequence, true);
