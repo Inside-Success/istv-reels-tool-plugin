@@ -7,9 +7,9 @@
  * pipeline exactly like the old Electron app, then hands finished reels to the
  * ExtendScript host (host.jsx) to build inside Premiere:
  *
- *   detect source (active sequence clip)
- *     → extract compressed audio (bundled FFmpeg)
- *     → upload + transcribe (backend / Rev.ai)
+ *   pick the sequence (the active one by default) and one of its audio tracks
+ *     → assemble that track's audio from its clips (bundled FFmpeg)
+ *     → upload + transcribe (backend / Rev.ai), or read a transcript file
  *     → select reels (backend / Claude, v2_test2 profile)
  *     → build one 9:16 sequence per reel in Premiere (host.jsx)
  *
@@ -38,6 +38,8 @@ const captionTemplates = require(path.join(EXT_ROOT, "js", "captionTemplates.js"
 const premiereXml = require(path.join(EXT_ROOT, "js", "premiereXml.js"));
 const { createCaptionPanel } = require(path.join(EXT_ROOT, "js", "captionPanel.js"));
 const config = require(path.join(EXT_ROOT, "js", "config.js"));
+const timeline = require(path.join(EXT_ROOT, "js", "timeline.js"));
+const transcriptImport = require(path.join(EXT_ROOT, "js", "transcriptImport.js"));
 const { DEFAULT_CANVAS } = config;
 
 // Fallback words-per-MOGRT-pop when a template doesn't specify karaoke.chunkSize
@@ -272,7 +274,7 @@ function saveCache() {
   try {
     fs.writeFileSync(CACHE_FILE, JSON.stringify({
       source: state.source,
-      sourceFingerprint: state.source && sourceFingerprint(state.source.path),
+      sourceFingerprint: reelsKey(),
       reels: state.reels,
     }), "utf8");
   } catch (e) {
@@ -337,7 +339,15 @@ function saveTranscriptCache(fp, transcript) {
 
 // ── panel state ────────────────────────────────────────────────────────────────
 const state = {
-  source: null, // { name, path, meta:{fps,width,height,durationSec} }
+  // The footage being cut. Two shapes:
+  //   kind "sequence": { name, path, meta, sequenceId, layout, audioTrackIndex, plan }
+  //     — a chosen sequence and audio track. Transcript and reel times are on the
+  //     SEQUENCE clock; js/timeline.js maps them back to files. `path` is the
+  //     longest picture clip's file (probed for fps/size, and the "home" folder).
+  //   kind "file": { name, path, meta } — the single-clip fallback used when this
+  //     Premiere build cannot list sequences. Times are on that file's clock.
+  source: null,
+  importedTranscript: null, // { transcript, format, fileName } when the editor supplied a transcript file
   analysis: null, // backend /select result
   reels: [], // normalized reels for display + build
   transcript: null, // last Rev.ai transcript (for the viewer + cache reuse)
@@ -352,11 +362,21 @@ const els = {
   updateBtn: $("updateBtn"),
   sourceLine: $("sourceLine"),
   detectBtn: $("detectBtn"),
+  sequenceField: $("sequenceField"),
+  sequenceSelect: $("sequenceSelect"),
+  audioTrackField: $("audioTrackField"),
+  audioTrackSelect: $("audioTrackSelect"),
+  transcriptMode: $("transcriptMode"),
+  transcriptFileRow: $("transcriptFileRow"),
+  transcriptFileBtn: $("transcriptFileBtn"),
+  transcriptFileInput: $("transcriptFileInput"),
+  transcriptFileLine: $("transcriptFileLine"),
   viewTranscriptBtn: $("viewTranscriptBtn"),
   smoothBtn: $("smoothBtn"),
   speaker: $("speaker"),
   numReels: $("numReels"),
   twoPerson: $("twoPerson"),
+  everyTrack: $("everyTrack"),
   forceTranscribe: $("forceTranscribe"),
   generateBtn: $("generateBtn"),
   transcriptModal: $("transcriptModal"),
@@ -625,6 +645,11 @@ async function init() {
   renderSteps();
   els.updateBtn.addEventListener("click", checkOrInstallUpdate);
   els.detectBtn.addEventListener("click", detectSource);
+  if (els.sequenceSelect) els.sequenceSelect.addEventListener("change", () => loadSequence(els.sequenceSelect.value));
+  if (els.audioTrackSelect) els.audioTrackSelect.addEventListener("change", applyAudioTrack);
+  if (els.transcriptMode) els.transcriptMode.addEventListener("change", applyTranscriptMode);
+  if (els.transcriptFileBtn) els.transcriptFileBtn.addEventListener("click", () => els.transcriptFileInput.click());
+  if (els.transcriptFileInput) els.transcriptFileInput.addEventListener("change", loadTranscriptFile);
   els.generateBtn.addEventListener("click", generate);
   els.buildAllBtn.addEventListener("click", () => buildReels(state.reels));
   els.regenerateBtn.addEventListener("click", () => goToStep(1));
@@ -699,14 +724,22 @@ async function init() {
   await detectSource();
 
   // Restore last run's reels so the editor can rebuild without re-transcribing.
+  // Only when they were cut from exactly what is selected now: the same audio
+  // and the same picture layout (see reelsKey). If last run used a different
+  // audio track of this sequence, select that track again first.
   const cached = loadCache();
+  if (cached && cached.source && sourceIsSequence() && cached.source.kind === "sequence" &&
+      cached.source.sequenceId === state.source.sequenceId &&
+      cached.source.audioTrackIndex !== state.source.audioTrackIndex &&
+      hasOption(els.audioTrackSelect, cached.source.audioTrackIndex)) {
+    els.audioTrackSelect.value = String(cached.source.audioTrackIndex);
+    applyAudioTrack();
+  }
   if (cached && cached.source && Array.isArray(cached.reels) && cached.reels.length &&
-      (!state.source || state.source.path === cached.source.path) &&
-      (!cached.sourceFingerprint || cached.sourceFingerprint === sourceFingerprint(cached.source.path))) {
+      state.source && cached.sourceFingerprint && cached.sourceFingerprint === reelsKey()) {
     // A fresh Premiere session has none of last run's sequences, so clear the
     // built flags — Build will recreate them on demand.
     state.reels = cached.reels.map((r) => ({ ...r, built: false, sequenceName: "" }));
-    if (!state.source) state.source = cached.source;
     renderReels();
     maxUnlockedStep = 3;
     goToStep(3);
@@ -716,30 +749,287 @@ async function init() {
   if (updateStatus) toast(updateStatus, updateStatus.startsWith("Update failed") ? "err" : "ok");
 }
 
+// ── source: which sequence, which audio track, which transcript ──────────────
+
+// Sequences this panel builds. They are hidden from the picker, and never
+// auto-selected: after a build the newest reel is the active sequence.
+const GENERATED_SEQUENCE_RE = /^(Reel \d+ - |Captions \()/;
+
+function sourceIsSequence() {
+  return !!(state.source && state.source.kind === "sequence");
+}
+
+function transcriptFromFile() {
+  return !!(els.transcriptMode && els.transcriptMode.value === "file");
+}
+
+function hasOption(select, value) {
+  return !!select && Array.prototype.some.call(select.options, (o) => o.value === String(value) && !o.disabled);
+}
+
+function statFile(p) {
+  return fs.statSync(p);
+}
+
+/** Cache key for the transcript: follows the audio that would be transcribed. */
+function transcriptKey() {
+  if (!state.source) return "";
+  if (sourceIsSequence()) return "seq-" + timeline.planFingerprint(state.source.plan, statFile);
+  return sourceFingerprint(state.source.path);
+}
+
+/** Cache key for saved reels: the audio AND the picture they were cut from. */
+function reelsKey() {
+  if (!state.source) return "";
+  if (sourceIsSequence()) {
+    return "seq-" + timeline.layoutFingerprint(state.source.layout, state.source.audioTrackIndex, statFile);
+  }
+  return sourceFingerprint(state.source.path);
+}
+
+/** Length of the clock the transcript runs on: the sequence, or the single file. */
+function timelineSeconds() {
+  if (!state.source) return 0;
+  if (sourceIsSequence()) return state.source.layout.durationSec;
+  return (state.source.meta && state.source.meta.durationSec) || 0;
+}
+
+function showSequencePickers(show) {
+  if (els.sequenceField) els.sequenceField.classList.toggle("hidden", !show);
+  if (els.audioTrackField) els.audioTrackField.classList.toggle("hidden", !show);
+}
+
+/** Generate needs a source and something to transcribe, or a transcript file. */
+function updateGenerateEnabled() {
+  let ready = !!state.source;
+  if (ready && transcriptFromFile()) ready = !!state.importedTranscript;
+  else if (ready && sourceIsSequence()) ready = !!(state.source.plan && !state.source.plan.error);
+  els.generateBtn.disabled = !ready;
+}
+
+/**
+ * Read the project's sequences and select one: the active sequence, unless it
+ * is a reel this panel built, in which case the previous choice is kept. The
+ * editor can pick any other from the list.
+ */
 async function detectSource() {
   state.trueFps = null; // a new/different source may have a different real fps — never reuse a stale one
+  els.sourceLine.textContent = "Reading the project's sequences…";
+  els.generateBtn.disabled = true;
+  const res = await hostCall("listSequences");
+  const all = res.ok && res.data && Array.isArray(res.data.sequences) ? res.data.sequences : [];
+  if (!all.length) {
+    // This Premiere build could not list sequences (or the call failed): keep
+    // working the way the panel always has, from one clip on the active timeline.
+    return detectSingleClipSource();
+  }
+  const own = all.filter((q) => !GENERATED_SEQUENCE_RE.test(q.name));
+  const shown = own.length ? own : all;
+  const previous = state.source && state.source.sequenceId;
+  const pick =
+    shown.filter((q) => q.active)[0] ||
+    shown.filter((q) => q.id === previous)[0] ||
+    shown[0];
+
+  els.sequenceSelect.innerHTML = "";
+  shown.forEach((q) => {
+    const o = document.createElement("option");
+    o.value = q.id;
+    o.textContent = q.name + (q.active ? "  (active)" : "") + (q.durationSec ? "  ·  " + fmtDur(q.durationSec) : "");
+    els.sequenceSelect.appendChild(o);
+  });
+  els.sequenceSelect.value = pick.id;
+  showSequencePickers(true);
+  await loadSequence(pick.id);
+}
+
+/** Read one sequence's tracks and make it the source. */
+async function loadSequence(sequenceId) {
+  state.trueFps = null;
+  els.sourceLine.textContent = "Reading the sequence…";
+  els.generateBtn.disabled = true;
+  const res = await hostCall("getSequenceLayout", { sequenceId });
+  if (!res.ok) {
+    state.source = null;
+    fillAudioTracks(null);
+    els.sourceLine.textContent = res.error;
+    return;
+  }
+  const layout = timeline.normalizeLayout(res.data);
+  const primary = timeline.primaryPicturePath(layout);
+  if (!primary) {
+    state.source = null;
+    fillAudioTracks(null);
+    els.sourceLine.textContent =
+      `"${layout.name}" has no video clip that points to a media file. Choose the sequence that holds the raw footage.`;
+    return;
+  }
+  let meta = { fps: 30, width: 1920, height: 1080, durationSec: 0 };
+  let probeError = "";
+  try {
+    meta = await ffmpeg.probe(primary);
+  } catch (e) {
+    probeError = e.message;
+  }
+  state.source = {
+    kind: "sequence",
+    name: layout.name,
+    path: primary,
+    meta,
+    probeError,
+    sequenceId: layout.id || String(sequenceId),
+    sequenceName: layout.name,
+    layout,
+    audioTrackIndex: -1,
+    plan: null,
+  };
+  fillAudioTracks(layout);
+  applyAudioTrack();
+}
+
+/** Fill the audio-track picker (A1, A2, …) and preselect the fullest track. */
+function fillAudioTracks(layout) {
+  els.audioTrackSelect.innerHTML = "";
+  if (!layout) return;
+  timeline.audioTrackSummaries(layout).forEach((t) => {
+    const o = document.createElement("option");
+    o.value = String(t.index);
+    const bits = [t.label];
+    if (!t.clipCount) bits.push("empty");
+    else if (!t.usableCount) bits.push("no readable clips");
+    else {
+      bits.push(t.usableCount === 1 ? "1 clip" : t.usableCount + " clips");
+      bits.push(fmtDur(t.coveredSec));
+      bits.push(t.files[0] + (t.files.length > 1 ? ` +${t.files.length - 1}` : ""));
+    }
+    if (t.muted) bits.push("muted");
+    o.textContent = bits.join("  ·  ");
+    o.disabled = !t.usableCount;
+    els.audioTrackSelect.appendChild(o);
+  });
+  const best = timeline.defaultAudioTrack(layout);
+  if (best >= 0) els.audioTrackSelect.value = String(best);
+}
+
+/** Apply the picked audio track: work out what would be read, and say so. */
+function applyAudioTrack() {
+  if (!sourceIsSequence()) return;
+  const src = state.source;
+  const idx = parseInt(els.audioTrackSelect.value, 10);
+  src.audioTrackIndex = Number.isFinite(idx) ? idx : -1;
+  src.plan = timeline.audioPlan(src.layout, src.audioTrackIndex);
+  renderSourceLine();
+  refreshTranscriptAvailability();
+  updateGenerateEnabled();
+}
+
+/** The summary under the pickers: what is cut, what is transcribed, and any problem. */
+function renderSourceLine() {
+  const src = state.source;
+  if (!src) return;
+  const meta = src.meta || {};
+  const lines = [
+    `<b>${escapeHtml(src.name)}</b> · ${meta.width}×${meta.height} · ${meta.fps}fps · ${fmtDur(timelineSeconds())}`,
+  ];
+  if (sourceIsSequence()) {
+    const picture = timeline.pictureClips(src.layout);
+    const files = [];
+    picture.forEach((c) => {
+      const b = base(c.mediaPath);
+      if (files.indexOf(b) === -1) files.push(b);
+    });
+    lines.push(
+      `<span class="small">Picture: V${timeline.pictureTrackIndex(src.layout) + 1} · ` +
+        escapeHtml(files.slice(0, 2).join(", ") + (files.length > 2 ? ` +${files.length - 2} more` : "")) +
+        `</span>`
+    );
+    const plan = src.plan;
+    const label = "A" + (src.audioTrackIndex + 1);
+    if (plan && plan.error) {
+      lines.push(`<span class="small warn">${escapeHtml(plan.error)}</span>`);
+    } else if (plan) {
+      lines.push(`<span class="small">Audio ${label}: ${escapeHtml(timeline.describePlan(plan))}</span>`);
+      if (plan.skipped.length) {
+        const first = plan.skipped[0];
+        lines.push(
+          `<span class="small warn">${plan.skipped.length} clip(s) on ${label} cannot be read and will be silent ` +
+            `(${escapeHtml(first.name)} ${escapeHtml(first.reason)}).</span>`
+        );
+      }
+      const pictureFiles = picture.map((c) => c.mediaPath.replace(/\\/g, "/").toLowerCase());
+      const separate = plan.items.some((it) => pictureFiles.indexOf(it.mediaPath.replace(/\\/g, "/").toLowerCase()) === -1);
+      if (separate) {
+        lines.push(
+          `<span class="small">This audio is a separate file from the picture. Each reel gets it on its own audio track, under the picture clip's own audio.</span>`
+        );
+      }
+    }
+  } else {
+    lines.push(`<span class="small">${escapeHtml(src.path)}</span>`);
+  }
+  if (src.probeError) lines.push(`<span class="small">(probe failed: ${escapeHtml(src.probeError)})</span>`);
+  els.sourceLine.innerHTML = lines.join("<br/>");
+}
+
+/**
+ * Single-clip fallback, exactly as the panel worked before sequences could be
+ * picked: the selected (or longest) video clip on the active sequence, its
+ * whole file transcribed, reel times on that file's clock.
+ */
+async function detectSingleClipSource() {
+  showSequencePickers(false);
   els.sourceLine.textContent = "Detecting active sequence…";
   const res = await hostCall("getActiveSource");
   if (!res.ok) {
+    state.source = null;
     els.sourceLine.textContent = res.error;
     els.generateBtn.disabled = true;
     return;
   }
   els.sourceLine.textContent = "Probing " + res.data.name + "…";
+  let meta = { fps: 30, width: 1920, height: 1080, durationSec: 0 };
+  let probeError = "";
   try {
-    const meta = await ffmpeg.probe(res.data.path);
-    state.source = { ...res.data, meta };
-    els.sourceLine.innerHTML =
-      `<b>${res.data.name}</b> · ${meta.width}×${meta.height} · ${meta.fps}fps · ${fmtDur(meta.durationSec)}` +
-      `<br/><span class="small">${res.data.path}</span>`;
-    els.generateBtn.disabled = false;
-    refreshTranscriptAvailability();
+    meta = await ffmpeg.probe(res.data.path);
   } catch (e) {
-    state.source = { ...res.data, meta: { fps: 30, width: 1920, height: 1080, durationSec: 0 } };
-    els.sourceLine.innerHTML = `<b>${res.data.name}</b> <span class="small">(probe failed: ${e.message})</span>`;
-    els.generateBtn.disabled = false;
-    refreshTranscriptAvailability();
+    probeError = e.message;
   }
+  state.source = { kind: "file", ...res.data, meta, probeError };
+  renderSourceLine();
+  refreshTranscriptAvailability();
+  updateGenerateEnabled();
+}
+
+/** Show or hide the transcript-file row when the Transcript choice changes. */
+function applyTranscriptMode() {
+  if (els.transcriptFileRow) els.transcriptFileRow.classList.toggle("hidden", !transcriptFromFile());
+  updateGenerateEnabled();
+}
+
+/** Read a transcript file the editor chose, so this run skips transcription. */
+function loadTranscriptFile(e) {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  try {
+    if (fs.statSync(file.path).size > 80 * 1024 * 1024) throw new Error("the file is too large to be a transcript.");
+    const parsed = transcriptImport.parseTranscript(fs.readFileSync(file.path, "utf8"), { fileName: file.path });
+    const t = parsed.transcript;
+    state.importedTranscript = { transcript: t, format: parsed.format, fileName: base(file.path) };
+    const warning = transcriptImport.durationWarning(t, timelineSeconds());
+    els.transcriptFileLine.textContent =
+      `${base(file.path)} · ${t.word_count} words · ${fmtDur(t.duration)} · ${parsed.format}` +
+      (warning ? " — " + warning : "");
+    state.transcript = t;
+    showTranscriptButton(true);
+    if (warning) toast(warning, "warn");
+    else toast("Transcript loaded. Click Generate the reels.", "ok");
+  } catch (err) {
+    state.importedTranscript = null;
+    els.transcriptFileLine.textContent = "";
+    toast("Could not use this transcript: " + err.message, "err");
+  }
+  updateGenerateEnabled();
 }
 
 /** If a saved transcript exists for the current source, load it and reveal the
@@ -750,15 +1040,12 @@ function refreshTranscriptAvailability() {
     showTranscriptButton(false);
     return;
   }
-  const fp = sourceFingerprint(state.source.path);
+  if (transcriptFromFile() && state.importedTranscript) return; // the editor's file is the transcript
+  const fp = transcriptKey();
   state.sourceFingerprint = fp;
   const cached = loadTranscriptCache(fp);
-  if (cached) {
-    state.transcript = cached;
-    showTranscriptButton(true);
-  } else if (!state.transcript) {
-    showTranscriptButton(false);
-  }
+  state.transcript = cached || null;
+  showTranscriptButton(!!cached);
 }
 
 function showTranscriptButton(show) {
@@ -778,14 +1065,26 @@ async function generate() {
   try {
     stepState("source", "done");
 
-    // Fingerprint the source so the transcript can be cached/reused (path+size+mtime).
-    const fp = sourceFingerprint(state.source.path);
+    // Key the transcript to the audio being transcribed, so it can be reused: the
+    // chosen track's clips and files for a sequence, path+size+mtime for a file.
+    const fp = transcriptKey();
     state.sourceFingerprint = fp;
+    const useFile = transcriptFromFile();
     const forceRetranscribe = !!(els.forceTranscribe && els.forceTranscribe.checked);
-    const cachedTranscript = forceRetranscribe ? null : loadTranscriptCache(fp);
+    const cachedTranscript = useFile || forceRetranscribe ? null : loadTranscriptCache(fp);
 
     let transcript;
-    if (cachedTranscript) {
+    if (useFile) {
+      // The editor supplied the transcript: nothing is extracted, uploaded or transcribed.
+      if (!state.importedTranscript) throw new Error("Choose a transcript file first, or switch Transcript back to transcribing.");
+      transcript = state.importedTranscript.transcript;
+      stepState("extract", "done");
+      stepState("upload", "done");
+      stepState("transcribe", "done");
+      pipeMsg(
+        `Using ${state.importedTranscript.fileName} (${transcript.word_count} words, ${state.importedTranscript.format}) — transcription skipped.`
+      );
+    } else if (cachedTranscript) {
       // Same file as a previous run → reuse the saved Rev.ai transcript and skip
       // extract/upload/transcribe entirely (no Rev.ai cost, no wait).
       transcript = cachedTranscript;
@@ -798,9 +1097,10 @@ async function generate() {
       // 1) Extract compressed audio from the master.
       stepState("extract", "active");
       pipeMsg("Extracting mono 16 kHz MP3 (only audio ever leaves the machine)…");
-      const audio = await ffmpeg.extractCompressedAudio(state.source.path, {
-        onProgress: (p) => stepState("extract", "active", p),
-      });
+      const onProgress = (p) => stepState("extract", "active", p);
+      const audio = sourceIsSequence()
+        ? await ffmpeg.extractTrackAudio(state.source.plan, { onProgress })
+        : await ffmpeg.extractCompressedAudio(state.source.path, { onProgress });
       stepState("extract", "done");
 
       // 2) Upload + transcribe.
@@ -819,7 +1119,7 @@ async function generate() {
       transcript = tScript.transcript;
       if (!backend.hasTranscriptWords(transcript)) {
         throw new Error(
-          "Transcription returned no spoken words. Confirm Premiere selected the full source clip (not a short/silent proxy), then tick Re-transcribe and try again."
+          "Transcription returned no spoken words. Check that the audio track you picked carries the speech (try another track), then tick Re-transcribe and try again."
         );
       }
       stepState("transcribe", "done");
@@ -891,6 +1191,26 @@ function normalizeReels(analysis) {
       const a = num(r.start_time_seconds);
       segments = [{ startSec: a, endSec: num(r.end_time_seconds, a + 30), role: "HOOK" }];
     }
+
+    // With a sequence as the source, the times above are on the sequence clock.
+    // Map each span to the picture file under it. `segments` stays in sequence
+    // time (captions are timed against it) but is re-cut to exactly the pieces
+    // that have picture, so captions and picture stay the same length;
+    // `buildSegments` is the same pieces in each file's own time, for the host.
+    let buildSegments = null;
+    let lostSec = 0;
+    if (sourceIsSequence()) {
+      const mapped = timeline.mapSpans(segments, state.source.layout, { audioTrackIndex: state.source.audioTrackIndex });
+      lostSec = mapped.lostSec;
+      buildSegments = mapped.pieces.map((p) => ({
+        startSec: p.srcStartSec,
+        endSec: p.srcEndSec,
+        role: p.role,
+        sourcePath: p.sourcePath,
+        audio: p.audio,
+      }));
+      if (mapped.pieces.length) segments = timeline.captionSegments(mapped.pieces);
+    }
     const durationSec = segments.reduce((t, s) => t + (s.endSec - s.startSec), 0);
 
     // The JSON caption master (§2) — the editable source of truth. Built from
@@ -916,7 +1236,9 @@ function normalizeReels(analysis) {
       hashtags: Array.isArray(r.hashtags) ? r.hashtags : [],
       whyItWorks: String(r.why_it_works || r.theme || ""),
       spokenHook: String(r.spoken_hook || ""),
+      checks: pictureChecks(buildSegments, lostSec),
       segments,
+      buildSegments, // null for a single-file source: the host then cuts `segments` from that file
       durationSec: Math.round(durationSec * 10) / 10,
       captionBlocks,
       captionDoc: doc,
@@ -926,6 +1248,14 @@ function normalizeReels(analysis) {
       built: false,
     };
   });
+}
+
+/** Problems mapping a reel onto the timeline's picture (sequence sources only). */
+function pictureChecks(buildSegments, lostSec) {
+  if (!buildSegments) return [];
+  if (!buildSegments.length) return ["No picture on the timeline under this reel: it cannot be built."];
+  if (lostSec > 0.2) return [`${lostSec.toFixed(1)}s of this reel has no picture on the timeline and was left out.`];
+  return [];
 }
 
 // ── caption document ingest (§3) ────────────────────────────────────────────
@@ -975,6 +1305,7 @@ function renderReels() {
         <span class="dur">${reel.durationSec}s</span>
       </div>
       ${reel.caption ? `<div class="cap">${escapeHtml(reel.caption)}</div>` : ""}
+      ${reel.checks && reel.checks.length ? `<ul class="checks">${reel.checks.map((c) => `<li>${escapeHtml(c)}</li>`).join("")}</ul>` : ""}
       ${reel.hashtags.length ? `<div class="tags">${escapeHtml(reel.hashtags.join(" "))}</div>` : ""}
       ${reel.whyItWorks ? `<div class="why">${escapeHtml(reel.whyItWorks)}</div>` : ""}
       <div class="actions">
@@ -993,6 +1324,12 @@ function renderReels() {
 // ── build reels inside Premiere ─────────────────────────────────────────────────
 async function buildReels(reels) {
   if (!reels.length || !state.source) return;
+  // A reel with no picture under it on the timeline has nothing to place.
+  reels
+    .filter((r) => r.buildSegments && !r.buildSegments.length)
+    .forEach((r) => setReelStatus(r, "No picture on the timeline here", "err"));
+  reels = reels.filter((r) => !r.buildSegments || r.buildSegments.length);
+  if (!reels.length) return;
   els.buildAllBtn.disabled = true;
   reels.forEach((r) => setReelStatus(r, "Building…", ""));
   try {
@@ -1003,7 +1340,12 @@ async function buildReels(reels) {
     const trueFps = await resolveTrueFps();
 
     const meta = state.source.meta || {};
+    // Cut the whole edit (every video and audio track) when the source is a
+    // sequence and the box is ticked; otherwise only the main picture, as before.
+    const cutEveryTrack = sourceIsSequence() && !!(els.everyTrack && els.everyTrack.checked);
+    const everyTrackOf = (r) => (cutEveryTrack ? timeline.everyTrackPieces(r.segments, state.source.layout) : null);
     const payload = {
+      sourceSequenceId: cutEveryTrack ? state.source.sequenceId : "",
       sourcePath: state.source.path,
       canvas: DEFAULT_CANVAS,
       fps: trueFps || (meta.fps && meta.fps > 0 ? meta.fps : 0), // match the reel sequence to the source fps
@@ -1020,7 +1362,8 @@ async function buildReels(reels) {
         id: r.id,
         index: r.index,
         title: r.title,
-        segments: r.segments,
+        segments: r.buildSegments || r.segments,
+        everyTrack: everyTrackOf(r),
         reframe: { cropX: 0.5, cropY: 0.5, zoom: 1, srcW: meta.width || 1920, srcH: meta.height || 1080 },
         captionBlocks: r.captionBlocks,
         // Both pre-rendered from the JSON caption master (§2/§6) so Premiere

@@ -8,9 +8,11 @@ the CLI / desktop app (Rev.ai transcription + Claude reel selection,
 through Media Encoder.
 
 ```
-Active sequence clip
-  → extract mono 16 kHz MP3 (bundled FFmpeg — the only thing that leaves the box)
+A sequence (the active one, or any you pick) + one of its audio tracks (A1, A2, …)
+  → that track's audio assembled as mono 16 kHz MP3 (bundled FFmpeg — the only
+     thing that leaves the box)
   → backend /transcribe (Rev.ai)  → transcript
+     — or skip both steps and load a transcript file
   → backend /select    (Claude)   → reels + cut sheets + marketing metadata
   → each reel gets an editable JSON caption master (js/captionDoc.js) — review/
      edit it in the ✏️ Captions panel before building
@@ -204,11 +206,65 @@ warning). Captions need **no** preset/template file — they're built as a
 plain XML sequence import (js/premiereXml.js), not a MOGRT. If the
 `.sqpreset` is present, it's included automatically when you `package.ps1`.
 
+## Choosing the source
+
+The panel works from a **sequence** and one **audio track** of it. Transcript
+and reel times are on that sequence's clock, so a session recorded as several
+files is handled as one timeline.
+
+- **Sequence.** The active sequence is preselected. Any other sequence in the
+  project can be picked. Reels and caption sequences this panel built are left
+  out of the list. *Re-detect* re-reads the project and jumps back to the active
+  sequence.
+- **Audio track to transcribe.** A1, A2, … with the clip count, covered time and
+  file for each. Empty tracks cannot be picked. The audio is read from the
+  clips' media files, not rendered by Premiere, so clip volume, effects and
+  track mutes do not affect it. When one multi-channel clip sits on several
+  tracks (Premiere's mono layout), each track is read as its own channel:
+  channel 1 for the first of those tracks, channel 2 for the next. A clip that
+  sits on one track only is read with all its channels mixed. The line under
+  the pickers says which was used.
+- **Transcript.** *Transcribe the selected audio track* (Rev.ai, as before), or
+  *Use a transcript file* to skip transcription. Accepted files are word-level
+  JSON: a transcript saved by this tool, a Rev.ai JSON, or a segment/word JSON
+  such as a transcript exported from Premiere. Subtitle files (SRT/VTT) are
+  refused because they time lines, not words. The file's times must be on the
+  chosen sequence's clock.
+- **Building.** Each reel span is cut from the picture file under it on the
+  video track that covers most of the sequence; a span that crosses a change of
+  file becomes two clips. If the chosen audio is a different file from the
+  picture (a recorder synced on the timeline), that audio is laid on the reel's
+  last audio track and the picture clip's own audio stays above it for the
+  editor to mute.
+
+- **Cut every track** (ticked by default). Each reel carries the whole edit
+  under its moments: every clip on every video and audio track (interview
+  camera, B-roll, photos, titles and graphics, music, voiceover), each on the
+  same track number it has in the sequence, trimmed to the reel. Placing video
+  makes Premiere lay each clip's own sound too, so the reel's audio tracks are
+  cleared and then laid exactly as in the edit. Clips with a speed change,
+  disabled clips and muted audio tracks are skipped. Colour, effects,
+  keyframes and transitions are not copied. Untick to cut only the main
+  picture and the chosen audio.
+
+What cannot be read is reported, not guessed: nested sequences, multicam source
+sequences, clips with a speed change, disabled clips and offline media. Use the
+sequence that holds the original clips, or a transcript file.
+
+If the Premiere build cannot list sequences, the panel falls back to its old
+behaviour: the selected (or longest) clip on the active sequence, whole file.
+
+Logic: `js/timeline.js` (layout maths), `js/transcriptImport.js`,
+`js/ffmpeg.js` (`extractTrackAudio`), `jsx/host.jsx` (`listSequences`,
+`getSequenceLayout`, per-span files in `buildReels`).
+
 ## Use
 
 1. Open your interview in a sequence (drag the clip onto a timeline).
-2. In the panel: it auto-detects the V1 clip as the source. Enter the speaker
-   name, pick how many reels and a caption style.
+2. In the panel: the active sequence is selected for you, with the audio track
+   that covers most of it. Change either from the two pickers (see "Choosing
+   the source" below). Enter the speaker name, pick how many reels and a
+   caption style.
 3. **Generate reels** — watch the pipeline (Extract → Upload → Transcribe →
    Select). Selected reels appear with their AI titles, captions, hashtags.
 4. **Build in Premiere** (per reel, or **Build all**) — each reel becomes a

@@ -6,6 +6,33 @@ each session instead of editing old ones.
 
 ---
 
+## 2026-12-08 — v1.4.0: pick the sequence and the audio track, or load a transcript
+
+- The panel used to take one clip from the active timeline and transcribe that
+  whole file. Now the Source step has:
+  - **Sequence**: the active sequence is picked for you; any other sequence in
+    the project can be chosen. Reels this panel built are left out of the list.
+  - **Audio track to transcribe**: A1, A2, A3… with clip count, covered time and
+    file. The fullest track is preselected; empty tracks can't be picked.
+  - **Transcript**: transcribe the chosen track, or use a word-level JSON
+    transcript file and skip transcription.
+- Transcript and reel times are on the sequence's clock, so footage split over
+  several files is one timeline. When a reel is built, each span is cut from the
+  picture file under it (a span across a file change becomes two clips), and a
+  separately recorded audio track is laid under the picture.
+- **Cut every track** (ticked by default): each reel carries the whole edit
+  under its moments, every clip on every video and audio track (B-roll, photos,
+  titles, music, voiceover) on the same track number as in the sequence. The
+  sound Premiere lays with each video clip is cleared and the edit's audio
+  tracks are laid as they are. Speed-changed and disabled clips and muted audio
+  tracks are skipped; colour, effects and transitions are not copied.
+- If Premiere can't list sequences, the panel falls back to the old single-clip
+  behaviour. The two-person option is unchanged. The backend is not changed.
+- Code: `js/timeline.js`, `js/transcriptImport.js` (new), `js/ffmpeg.js`
+  (`extractTrackAudio`), `jsx/host.jsx` (`listSequences`, `getSequenceLayout`,
+  per-span files), `js/main.js`, `index.html`. Tests: timeline, transcript
+  import, host, every-track and end-to-end panel tests (101 plugin tests pass).
+
 ## 2026-12-08 — v1.3.0: two-person documentaries
 
 - Reviewers reported that for a couple's episode (Couples Empire) the reels were

@@ -7,6 +7,12 @@
  * BUILT INSIDE PREMIERE:
  *
  *   ISTV.getActiveSource()   → tells the panel which media file to transcribe
+ *                              (single-clip fallback; the panel now prefers the
+ *                              two calls below)
+ *   ISTV.listSequences()     → every sequence in the project, for the picker
+ *   ISTV.getSequenceLayout() → one sequence's clips per audio/video track, so the
+ *                              panel can transcribe a chosen audio track and map
+ *                              reel times back to the files under them
  *   ISTV.buildReels(json)    → for each reel, create a 9:16 sequence, place the
  *                              cut-sheet spans, apply the vertical reframe, and
  *                              lay down karaoke captions (see captions.jsx).
@@ -214,6 +220,136 @@ ISTV = (function () {
     return best;
   }
 
+  // ── public: sequences and their track layout ────────────────────────────────
+
+  var TICKS_PER_SECOND = 254016000000;
+
+  function secondsOf(t) {
+    try {
+      if (t && t.seconds !== undefined) return Number(t.seconds) || 0;
+    } catch (e) {}
+    return 0;
+  }
+
+  function sequenceDurationSeconds(seq) {
+    try {
+      var ticks = Number(seq.end); // Sequence.end is a tick count, as a string
+      if (ticks > 0) return ticks / TICKS_PER_SECOND;
+    } catch (e) {}
+    return 0;
+  }
+
+  function findSequenceById(id) {
+    var want = String(id || "");
+    if (!want) return null;
+    for (var i = 0; i < app.project.sequences.numSequences; i++) {
+      var s = app.project.sequences[i];
+      if (String(s.sequenceID) === want) return s;
+    }
+    return null;
+  }
+
+  /** Every sequence in the project, flagging the active one. */
+  function listSequences() {
+    try {
+      if (!app.project) return err("No project is open.");
+      var active = app.project.activeSequence;
+      var activeId = active ? String(active.sequenceID) : "";
+      var out = [];
+      for (var i = 0; i < app.project.sequences.numSequences; i++) {
+        var s = app.project.sequences[i];
+        var id = String(s.sequenceID);
+        out.push({
+          id: id,
+          name: String(s.name || ""),
+          active: id === activeId,
+          durationSec: sequenceDurationSeconds(s),
+        });
+      }
+      return ok({ sequences: out, activeId: activeId });
+    } catch (e) {
+      return err("listSequences failed", e.toString());
+    }
+  }
+
+  /** Everything the panel needs to know about one clip on a track. Each read is
+   *  guarded on its own: a generated item (title, adjustment layer) has no
+   *  projectItem, a nested sequence has no media path, and older builds lack
+   *  getSpeed — none of those may abort the whole layout. */
+  function describeClip(clip) {
+    var item = null;
+    var mediaPath = "";
+    var isSeq = false;
+    var speed = 1;
+    var disabled = false;
+    var name = "";
+    try { item = clip.projectItem; } catch (e0) { item = null; }
+    if (item) {
+      try { mediaPath = item.getMediaPath() || ""; } catch (e1) { mediaPath = ""; }
+      try { if (typeof item.isSequence === "function") isSeq = !!item.isSequence(); } catch (e2) {}
+    }
+    try { name = String(clip.name || (item && item.name) || ""); } catch (e3) {}
+    try {
+      if (typeof clip.getSpeed === "function") {
+        speed = Math.abs(Number(clip.getSpeed())) || 1;
+        if (speed > 20) speed = speed / 100; // reported as a percentage on some builds
+      }
+    } catch (e4) { speed = 1; }
+    try { disabled = !!clip.disabled; } catch (e5) {}
+    return {
+      name: name,
+      mediaPath: String(mediaPath),
+      isSequence: isSeq,
+      speed: speed,
+      disabled: disabled,
+      startSec: secondsOf(clip.start),
+      endSec: secondsOf(clip.end),
+      inSec: secondsOf(clip.inPoint),
+      outSec: secondsOf(clip.outPoint)
+    };
+  }
+
+  function describeTracks(tracks) {
+    var out = [];
+    for (var t = 0; t < tracks.numTracks; t++) {
+      var track = tracks[t];
+      var clips = [];
+      for (var i = 0; i < track.clips.numItems; i++) {
+        var described = describeClip(track.clips[i]);
+        described.index = i; // where it sits in track.clips, so a build can reach this exact clip again
+        clips.push(described);
+      }
+      var muted = false;
+      var name = "";
+      try { muted = !!track.isMuted(); } catch (e1) {}
+      try { name = String(track.name || ""); } catch (e2) {}
+      out.push({ index: t, name: name, muted: muted, clips: clips });
+    }
+    return out;
+  }
+
+  /**
+   * One sequence's audio and video tracks with their clips.
+   * payload (JSON string): { sequenceId } — omitted or unknown means the active sequence.
+   * Read-only: nothing in the project is changed and the active sequence stays put.
+   */
+  function getSequenceLayout(payloadJson) {
+    try {
+      var p = payloadJson ? JSON.parse(payloadJson) : {};
+      var seq = findSequenceById(p.sequenceId) || app.project.activeSequence;
+      if (!seq) return err("No sequence is open. Open the sequence that holds your footage, then click Re-detect.");
+      return ok({
+        id: String(seq.sequenceID),
+        name: String(seq.name || ""),
+        durationSec: sequenceDurationSeconds(seq),
+        audioTracks: describeTracks(seq.audioTracks),
+        videoTracks: describeTracks(seq.videoTracks)
+      });
+    } catch (e) {
+      return err("getSequenceLayout failed", e.toString());
+    }
+  }
+
   // ── public: build reels as 9:16 sequences ───────────────────────────────────
 
   /**
@@ -226,7 +362,13 @@ ISTV = (function () {
    *   binName: "ISTV Reels",
    *   reels: [ {
    *     id, index, title,
-   *     segments: [ { startSec, endSec, role } ],       // SOURCE seconds
+   *     segments: [ { startSec, endSec, role,           // SOURCE seconds
+   *                   sourcePath,                        // optional: this span's own
+   *                                                      // file (multi-file sessions);
+   *                                                      // defaults to payload.sourcePath
+   *                   audio: { sourcePath, startSec, endSec } } ],  // optional: the
+   *                                                      // chosen audio when it is a
+   *                                                      // separate file from the picture
    *     reframe:  { cropX, cropY, zoom },
    *     captionBlocks: [ { start_time_seconds, end_time_seconds, text,
    *                        words:[{word, localTime, end}] } ],   // REEL seconds
@@ -368,24 +510,71 @@ ISTV = (function () {
     var vTrack = seq.videoTracks[0];
     var aTrack = seq.audioTracks[0];
     var placed = [];
-    for (var s = 0; s < reel.segments.length; s++) {
+    var separateAudio = 0;
+    var itemsByPath = {};
+    var everyTrack = null;
+    if (reel.everyTrack && payload.sourceSequenceId) {
+      var sourceSeq = findSequenceById(payload.sourceSequenceId);
+      if (sourceSeq) everyTrack = placeEveryTrack(seq, sourceSeq, reel.everyTrack, warnings, seqName);
+      else warnings.push(seqName + ": the source sequence was not found, so only the main picture was cut.");
+    }
+    if (everyTrack) {
+      // The whole edit is already placed track by track; the reel runs for the spans' total length.
+      for (var es = 0; es < reel.segments.length; es++) {
+        var espan = reel.segments[es];
+        var edur = Math.max(0, espan.endSec - espan.startSec);
+        if (edur <= 0) continue;
+        placed.push({ at: playhead, dur: edur, span: espan });
+        playhead += edur;
+      }
+    }
+    for (var s = 0; !everyTrack && s < reel.segments.length; s++) {
       var span = reel.segments[s];
       var dur = Math.max(0, span.endSec - span.startSec);
       if (dur <= 0) continue;
-      setItemInOut(master, span.startSec, span.endSec);
+      // A span may name its own file: a session recorded as several files is cut
+      // from whichever file sits under that stretch of the timeline.
+      var spanItem = master;
+      if (span.sourcePath) {
+        var key = normPath(span.sourcePath);
+        if (!itemsByPath[key]) itemsByPath[key] = findOrImportItem(span.sourcePath);
+        spanItem = itemsByPath[key];
+        if (!spanItem) {
+          warnings.push(seqName + ": could not find or import " + span.sourcePath + "; that part was left out.");
+          continue;
+        }
+      }
+      setItemInOut(spanItem, span.startSec, span.endSec);
       // insertClip appends at the given reel time on the track.
       try {
-        vTrack.insertClip(master, timeAt(playhead));
+        vTrack.insertClip(spanItem, timeAt(playhead));
       } catch (e1) {
         // Some builds only expose overwriteClip; fall back to it.
-        vTrack.overwriteClip(master, timeAt(playhead));
+        vTrack.overwriteClip(spanItem, timeAt(playhead));
+      }
+      if (span.audio && span.audio.sourcePath) {
+        if (placeSeparateAudio(seq, span.audio, playhead, warnings, seqName)) separateAudio++;
       }
       placed.push({ at: playhead, dur: dur, span: span });
       playhead += dur;
     }
+    if (separateAudio > 0) {
+      warnings.push(
+        seqName + ": the selected audio is a separate file and was placed on the last audio track; " +
+        "the picture clip's own audio is still on the tracks above it. Mute the one you do not want."
+      );
+    }
 
-    // Apply the 9:16 reframe to every placed video clip (uniform per reel).
-    applyReframeToTrack(vTrack, reel.reframe || {}, master, canvas, warnings);
+    // Apply the 9:16 reframe to every placed video clip (uniform per reel). With
+    // every track placed, each video track is reframed, except clips with no media
+    // file (titles and graphics), which are already laid out for the frame.
+    if (everyTrack) {
+      for (var vt = 0; vt < seq.videoTracks.numTracks; vt++) {
+        applyReframeToTrack(seq.videoTracks[vt], reel.reframe || {}, master, canvas, warnings, true);
+      }
+    } else {
+      applyReframeToTrack(vTrack, reel.reframe || {}, master, canvas, warnings);
+    }
 
     // Captions. Primary path is xmlText (FCP XML import — see captions.jsx);
     // it covers both "native" (one clip per cue) and "karaoke" (chunked pop)
@@ -418,8 +607,161 @@ ISTV = (function () {
       ok: true,
       durationSec: Math.round(playhead * 100) / 100,
       segments: placed.length,
+      separateAudio: separateAudio,
+      everyTrack: everyTrack,
       captions: captionResult,
     };
+  }
+
+  /**
+   * Cut the whole edit into the reel: every clip under the reel's spans, on the
+   * same track number it had in the source sequence (B-roll on V2 stays on V2,
+   * music on A2 stays on A2). The panel worked out the placements
+   * (js/timeline.js everyTrackPieces); this only places them.
+   *
+   * Video goes first. Placing a video clip also lays its own linked sound, which
+   * would land on audio tracks the edit may have used for music or nothing at
+   * all, so the reel's audio tracks are then cleared and the source sequence's
+   * audio tracks are laid exactly as they were.
+   *
+   * Returns { video, audio, missing } counts, or null when nothing could be placed
+   * (the caller then falls back to cutting the main picture only).
+   */
+  function placeEveryTrack(seq, sourceSeq, pieces, warnings, seqName) {
+    var counts = { video: 0, audio: 0, missing: 0 };
+    var needV = maxTrack(pieces.video) + 1;
+    var needA = maxTrack(pieces.audio) + 1;
+    ensureTracks(seq, needV, needA, warnings, seqName);
+
+    placeKind(seq.videoTracks, sourceSeq.videoTracks, pieces.video || [], "video");
+    var videoPlaced = countClips(seq.videoTracks);
+    unlinkAll(seq);
+    clearTracks(seq.audioTracks, warnings, seqName);
+    if (countClips(seq.videoTracks) < videoPlaced) {
+      // Removing the linked sound took the picture with it on this build: put the
+      // picture back and leave its sound, rather than lose the picture.
+      counts.video = 0;
+      placeKind(seq.videoTracks, sourceSeq.videoTracks, pieces.video || [], "video");
+      warnings.push(seqName + ": B-roll clips' own sound could not be removed separately and may play under the edit's audio. Check the audio tracks.");
+    }
+    placeKind(seq.audioTracks, sourceSeq.audioTracks, pieces.audio || [], "audio");
+
+    if (counts.missing) {
+      warnings.push(seqName + ": " + counts.missing + " clip(s) could not be placed (not enough tracks in the reel, or the clip could not be read). Check the reel against the edit.");
+    }
+    warnings.push(seqName + ": every track was cut in (" + counts.video + " video, " + counts.audio + " audio clips). Colour, effects and transitions are not copied; re-apply them where needed.");
+    return counts.video + counts.audio ? counts : null;
+
+    function placeKind(reelTracks, sourceTracks, list, kind) {
+      for (var i = 0; i < list.length; i++) {
+        var p = list[i];
+        try {
+          if (p.track >= reelTracks.numTracks || p.track >= sourceTracks.numTracks) { counts.missing++; continue; }
+          var srcTrack = sourceTracks[p.track];
+          var clip = srcTrack.clips[p.clipIndex];
+          var item = clip ? clip.projectItem : null;
+          if (!item) { counts.missing++; continue; }
+          setItemInOut(item, p.srcInSec, p.srcOutSec);
+          reelTracks[p.track].overwriteClip(item, timeAt(p.atSec));
+          counts[kind]++;
+        } catch (e) {
+          counts.missing++;
+        }
+      }
+    }
+  }
+
+  function maxTrack(list) {
+    var m = -1;
+    for (var i = 0; list && i < list.length; i++) if (list[i].track > m) m = list[i].track;
+    return m;
+  }
+
+  /** Add video/audio tracks to the reel when the edit uses more than the preset has. */
+  function ensureTracks(seq, needV, needA, warnings, seqName) {
+    var addV = Math.max(0, needV - seq.videoTracks.numTracks);
+    var addA = Math.max(0, needA - seq.audioTracks.numTracks);
+    if (!addV && !addA) return;
+    try {
+      app.enableQE();
+      var qs = qe.project.getActiveSequence();
+      // QE addTracks(videoCount, videoAfterIndex, audioCount, audioType, audioAfterIndex).
+      // audioType 1 = stereo.
+      qs.addTracks(addV, seq.videoTracks.numTracks, addA, 1, seq.audioTracks.numTracks);
+    } catch (e) {
+      /* reported below */
+    }
+    if (seq.videoTracks.numTracks < needV || seq.audioTracks.numTracks < needA) {
+      warnings.push(seqName + ": the edit uses " + needV + " video / " + needA + " audio tracks and the reel has fewer; clips on the extra tracks were left out.");
+    }
+  }
+
+  function countClips(tracks) {
+    var n = 0;
+    for (var t = 0; t < tracks.numTracks; t++) n += tracks[t].clips.numItems;
+    return n;
+  }
+
+  /** Unlink every clip in the reel so its sound can be removed without its picture. */
+  function unlinkAll(seq) {
+    try {
+      var groups = [seq.videoTracks, seq.audioTracks];
+      for (var g = 0; g < groups.length; g++) {
+        for (var t = 0; t < groups[g].numTracks; t++) {
+          var clips = groups[g][t].clips;
+          for (var c = 0; c < clips.numItems; c++) clips[c].setSelected(true, false);
+        }
+      }
+      if (typeof seq.unlinkSelection === "function") seq.unlinkSelection();
+      for (var g2 = 0; g2 < groups.length; g2++) {
+        for (var t2 = 0; t2 < groups[g2].numTracks; t2++) {
+          var clips2 = groups[g2][t2].clips;
+          for (var c2 = 0; c2 < clips2.numItems; c2++) clips2[c2].setSelected(false, false);
+        }
+      }
+    } catch (e) {
+      /* older builds: clearTracks still runs, and the picture is put back if it went too */
+    }
+  }
+
+  /** Remove every clip from the reel's audio tracks (the linked sound video placement brought in). */
+  function clearTracks(tracks, warnings, seqName) {
+    var failed = 0;
+    for (var t = 0; t < tracks.numTracks; t++) {
+      var clips = tracks[t].clips;
+      for (var c = clips.numItems - 1; c >= 0; c--) {
+        try { clips[c].remove(false, false); } catch (e) { failed++; }
+      }
+    }
+    if (failed) warnings.push(seqName + ": could not clear " + failed + " auto-placed sound clip(s); B-roll sound may play under the edit's audio. Check and delete it.");
+  }
+
+  /**
+   * Lay the editor's chosen audio under a span when it comes from a different
+   * file than the picture (a recorder synced on the source timeline). It goes on
+   * the LAST audio track so it does not overwrite the picture clip's own audio,
+   * which Premiere places from A1 down. With a single audio track there is no
+   * free track, so it is left out and the editor is told.
+   */
+  function placeSeparateAudio(seq, audio, atSec, warnings, seqName) {
+    try {
+      var n = seq.audioTracks.numTracks;
+      if (n < 2) {
+        warnings.push(seqName + ": no free audio track for the selected audio file; add it by hand.");
+        return false;
+      }
+      var item = findOrImportItem(audio.sourcePath);
+      if (!item) {
+        warnings.push(seqName + ": could not find or import the selected audio file " + audio.sourcePath);
+        return false;
+      }
+      setItemInOut(item, audio.startSec, audio.endSec);
+      seq.audioTracks[n - 1].overwriteClip(item, timeAt(atSec));
+      return true;
+    } catch (e) {
+      warnings.push(seqName + ": could not place the selected audio file (" + e.toString() + ").");
+      return false;
+    }
   }
 
   /**
@@ -510,7 +852,7 @@ ISTV = (function () {
    * bottom). zoom multiplies the fill scale. This mirrors the FFmpeg engine's
    * cover+crop semantics so reels frame the same as the old pipeline.
    */
-  function applyReframeToTrack(vTrack, reframe, master, canvas, warnings) {
+  function applyReframeToTrack(vTrack, reframe, master, canvas, warnings, mediaOnly) {
     var srcW = 0, srcH = 0;
     try {
       var vi = master.getFootageInterpretation ? null : null;
@@ -530,6 +872,12 @@ ISTV = (function () {
 
     for (var c = 0; c < vTrack.clips.numItems; c++) {
       var clip = vTrack.clips[c];
+      if (mediaOnly) {
+        // Titles and graphics have no media file and are already laid out for the frame.
+        var hasMedia = false;
+        try { hasMedia = !!(clip.projectItem && clip.projectItem.getMediaPath && clip.projectItem.getMediaPath()); } catch (eM) {}
+        if (!hasMedia) continue;
+      }
       var motion = findComponent(clip, "Motion");
       if (!motion) continue;
       setProp(motion, ["Scale"], scalePct);
@@ -684,6 +1032,8 @@ ISTV = (function () {
   return {
     ping: ping,
     getActiveSource: getActiveSource,
+    listSequences: listSequences,
+    getSequenceLayout: getSequenceLayout,
     buildReels: buildReels,
     attachProxy: attachProxy,
     pullCaptions: pullCaptions,
