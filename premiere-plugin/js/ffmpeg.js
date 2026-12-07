@@ -235,6 +235,115 @@ async function extractCompressedAudio(srcPath, { onProgress } = {}) {
   return { path: outPath, bytes: fs.statSync(outPath).size, durationSec: meta.durationSec };
 }
 
+// ── audio of one sequence track ────────────────────────────────────────────────
+//
+// The editor picks a sequence and an audio track (A1, A2, …). The track's clips
+// are read straight from their media files and laid out at their timeline
+// positions, giving one mono 16 kHz MP3 whose clock is the SEQUENCE's clock. That
+// is what gets transcribed, so word times line up with the timeline no matter
+// how many files the session was recorded in. See js/timeline.js audioPlan().
+
+/** Audio streams of a file, in stream order: [{ stream, channels }]. */
+function parseAudioStreams(stdout) {
+  const info = JSON.parse(stdout);
+  const out = [];
+  (info.streams || []).forEach((s) => {
+    if (s.codec_type !== "audio") return;
+    out.push({ stream: out.length, channels: Math.max(1, Number(s.channels) || 1) });
+  });
+  return out;
+}
+
+async function probeAudioStreams(filePath) {
+  const args = ["-v", "error", "-print_format", "json", "-show_streams", "-select_streams", "a", filePath];
+  const { stdout } = await run(ffprobePath(), args);
+  return parseAudioStreams(stdout);
+}
+
+/**
+ * Where a file's Nth channel lives. Cameras write channels either as one
+ * multi-channel stream or as several mono streams; Premiere numbers them the
+ * same way in both cases. Returns { stream, channel }, or null when the file
+ * has no such channel (the caller then uses the whole first stream).
+ */
+function locateChannel(streams, rank) {
+  if (rank == null || rank < 0) return null;
+  let left = rank;
+  for (let i = 0; i < streams.length; i++) {
+    if (left < streams[i].channels) return { stream: streams[i].stream, channel: left };
+    left -= streams[i].channels;
+  }
+  return null;
+}
+
+/**
+ * FFmpeg arguments that assemble one track's audio.
+ * items: [{ mediaPath, inSec, durSec, delaySec, select: null | { stream, channel } }]
+ * Each clip is an input cut to its used range (-ss/-t), reduced to mono (one
+ * chosen channel, or a mix of all of them), then delayed to its timeline
+ * position. adelay anchors every clip to absolute time, so small decode-length
+ * differences cannot accumulate into drift across a long session.
+ */
+function trackAudioArgs(items, outPath) {
+  const args = ["-y"];
+  const chains = [];
+  items.forEach((it, i) => {
+    args.push("-ss", Math.max(0, it.inSec).toFixed(3), "-t", Math.max(0.01, it.durSec).toFixed(3), "-i", it.mediaPath);
+    const stream = it.select ? it.select.stream : 0;
+    const steps = [];
+    if (it.select) steps.push(`pan=mono|c0=c${it.select.channel}`);
+    steps.push("aresample=16000", "aformat=sample_fmts=fltp:channel_layouts=mono");
+    const delayMs = Math.round(Math.max(0, it.delaySec) * 1000);
+    if (delayMs > 0) steps.push(`adelay=${delayMs}:all=1`);
+    chains.push(`[${i}:a:${stream}]${steps.join(",")}[a${i}]`);
+  });
+  let graph = chains.join(";");
+  if (items.length === 1) {
+    graph = graph.replace(/\[a0\]$/, "[out]");
+  } else {
+    graph += ";" + items.map((_, i) => `[a${i}]`).join("") + `amix=inputs=${items.length}:duration=longest:normalize=0[out]`;
+  }
+  args.push(
+    "-filter_complex", graph,
+    "-map", "[out]",
+    "-vn",
+    "-ac", "1",
+    "-ar", "16000",
+    "-b:a", "64k",
+    "-codec:a", "libmp3lame",
+    outPath
+  );
+  return args;
+}
+
+/**
+ * Build the upload audio for one sequence track.
+ * plan: js/timeline.js audioPlan() result. Returns { path, bytes, durationSec, channels }
+ * where `channels` records, per file, which channel was read (for the panel).
+ */
+async function extractTrackAudio(plan, { onProgress } = {}) {
+  if (!plan || !plan.items || !plan.items.length) throw new Error("There is no audio to read on this track.");
+  const streamsByFile = {};
+  const items = [];
+  for (const it of plan.items) {
+    if (!streamsByFile[it.mediaPath]) streamsByFile[it.mediaPath] = await probeAudioStreams(it.mediaPath);
+    const streams = streamsByFile[it.mediaPath];
+    if (!streams.length) throw new Error(`${path.basename(it.mediaPath)} has no audio to transcribe.`);
+    items.push(Object.assign({}, it, { select: locateChannel(streams, it.channelRank) }));
+  }
+  const outPath = path.join(os.tmpdir(), `istv-reel-audio-${Date.now()}.mp3`);
+  await run(ffmpegPath(), trackAudioArgs(items, outPath), { onStderr: timeProgress(plan.durationSec, onProgress) });
+  if (!fs.existsSync(outPath) || fs.statSync(outPath).size < 256) {
+    throw new Error("Audio extraction produced no output");
+  }
+  return {
+    path: outPath,
+    bytes: fs.statSync(outPath).size,
+    durationSec: plan.durationSec,
+    channels: items.map((it) => ({ mediaPath: it.mediaPath, select: it.select })),
+  };
+}
+
 /**
  * Render an ASS subtitle string onto a fully TRANSPARENT canvas and encode it as
  * a ProRes 4444 .mov WITH ALPHA. This is the "burned" caption template: the host
@@ -318,6 +427,8 @@ module.exports = {
   ffprobePath,
   probe,
   extractCompressedAudio,
+  probeAudioStreams,
+  extractTrackAudio,
   renderCaptionOverlay,
   renderProxy,
   run,
@@ -333,4 +444,7 @@ module.exports = {
   timeProgress,
   audioExtractArgs,
   proxyArgs,
+  parseAudioStreams,
+  locateChannel,
+  trackAudioArgs,
 };

@@ -7,6 +7,12 @@
  * BUILT INSIDE PREMIERE:
  *
  *   ISTV.getActiveSource()   → tells the panel which media file to transcribe
+ *                              (single-clip fallback; the panel now prefers the
+ *                              two calls below)
+ *   ISTV.listSequences()     → every sequence in the project, for the picker
+ *   ISTV.getSequenceLayout() → one sequence's clips per audio/video track, so the
+ *                              panel can transcribe a chosen audio track and map
+ *                              reel times back to the files under them
  *   ISTV.buildReels(json)    → for each reel, create a 9:16 sequence, place the
  *                              cut-sheet spans, apply the vertical reframe, and
  *                              lay down karaoke captions (see captions.jsx).
@@ -214,6 +220,132 @@ ISTV = (function () {
     return best;
   }
 
+  // ── public: sequences and their track layout ────────────────────────────────
+
+  var TICKS_PER_SECOND = 254016000000;
+
+  function secondsOf(t) {
+    try {
+      if (t && t.seconds !== undefined) return Number(t.seconds) || 0;
+    } catch (e) {}
+    return 0;
+  }
+
+  function sequenceDurationSeconds(seq) {
+    try {
+      var ticks = Number(seq.end); // Sequence.end is a tick count, as a string
+      if (ticks > 0) return ticks / TICKS_PER_SECOND;
+    } catch (e) {}
+    return 0;
+  }
+
+  function findSequenceById(id) {
+    var want = String(id || "");
+    if (!want) return null;
+    for (var i = 0; i < app.project.sequences.numSequences; i++) {
+      var s = app.project.sequences[i];
+      if (String(s.sequenceID) === want) return s;
+    }
+    return null;
+  }
+
+  /** Every sequence in the project, flagging the active one. */
+  function listSequences() {
+    try {
+      if (!app.project) return err("No project is open.");
+      var active = app.project.activeSequence;
+      var activeId = active ? String(active.sequenceID) : "";
+      var out = [];
+      for (var i = 0; i < app.project.sequences.numSequences; i++) {
+        var s = app.project.sequences[i];
+        var id = String(s.sequenceID);
+        out.push({
+          id: id,
+          name: String(s.name || ""),
+          active: id === activeId,
+          durationSec: sequenceDurationSeconds(s),
+        });
+      }
+      return ok({ sequences: out, activeId: activeId });
+    } catch (e) {
+      return err("listSequences failed", e.toString());
+    }
+  }
+
+  /** Everything the panel needs to know about one clip on a track. Each read is
+   *  guarded on its own: a generated item (title, adjustment layer) has no
+   *  projectItem, a nested sequence has no media path, and older builds lack
+   *  getSpeed — none of those may abort the whole layout. */
+  function describeClip(clip) {
+    var item = null;
+    var mediaPath = "";
+    var isSeq = false;
+    var speed = 1;
+    var disabled = false;
+    var name = "";
+    try { item = clip.projectItem; } catch (e0) { item = null; }
+    if (item) {
+      try { mediaPath = item.getMediaPath() || ""; } catch (e1) { mediaPath = ""; }
+      try { if (typeof item.isSequence === "function") isSeq = !!item.isSequence(); } catch (e2) {}
+    }
+    try { name = String(clip.name || (item && item.name) || ""); } catch (e3) {}
+    try {
+      if (typeof clip.getSpeed === "function") {
+        speed = Math.abs(Number(clip.getSpeed())) || 1;
+        if (speed > 20) speed = speed / 100; // reported as a percentage on some builds
+      }
+    } catch (e4) { speed = 1; }
+    try { disabled = !!clip.disabled; } catch (e5) {}
+    return {
+      name: name,
+      mediaPath: String(mediaPath),
+      isSequence: isSeq,
+      speed: speed,
+      disabled: disabled,
+      startSec: secondsOf(clip.start),
+      endSec: secondsOf(clip.end),
+      inSec: secondsOf(clip.inPoint),
+      outSec: secondsOf(clip.outPoint)
+    };
+  }
+
+  function describeTracks(tracks) {
+    var out = [];
+    for (var t = 0; t < tracks.numTracks; t++) {
+      var track = tracks[t];
+      var clips = [];
+      for (var i = 0; i < track.clips.numItems; i++) clips.push(describeClip(track.clips[i]));
+      var muted = false;
+      var name = "";
+      try { muted = !!track.isMuted(); } catch (e1) {}
+      try { name = String(track.name || ""); } catch (e2) {}
+      out.push({ index: t, name: name, muted: muted, clips: clips });
+    }
+    return out;
+  }
+
+  /**
+   * One sequence's audio and video tracks with their clips.
+   * payload (JSON string): { sequenceId } — omitted or unknown means the active sequence.
+   * Read-only: nothing in the project is changed and the active sequence stays put.
+   */
+  function getSequenceLayout(payloadJson) {
+    try {
+      var p = payloadJson ? JSON.parse(payloadJson) : {};
+      var seq = findSequenceById(p.sequenceId) || app.project.activeSequence;
+      if (!seq) return err("No sequence is open. Open the sequence that holds your footage, then click Re-detect.");
+      return ok({
+        id: String(seq.sequenceID),
+        name: String(seq.name || ""),
+        durationSec: sequenceDurationSeconds(seq),
+        audioTracks: describeTracks(seq.audioTracks),
+        videoTracks: describeTracks(seq.videoTracks)
+      });
+    } catch (e) {
+      return err("getSequenceLayout failed", e.toString());
+    }
+  }
+
   // ── public: build reels as 9:16 sequences ───────────────────────────────────
 
   /**
@@ -226,7 +358,13 @@ ISTV = (function () {
    *   binName: "ISTV Reels",
    *   reels: [ {
    *     id, index, title,
-   *     segments: [ { startSec, endSec, role } ],       // SOURCE seconds
+   *     segments: [ { startSec, endSec, role,           // SOURCE seconds
+   *                   sourcePath,                        // optional: this span's own
+   *                                                      // file (multi-file sessions);
+   *                                                      // defaults to payload.sourcePath
+   *                   audio: { sourcePath, startSec, endSec } } ],  // optional: the
+   *                                                      // chosen audio when it is a
+   *                                                      // separate file from the picture
    *     reframe:  { cropX, cropY, zoom },
    *     captionBlocks: [ { start_time_seconds, end_time_seconds, text,
    *                        words:[{word, localTime, end}] } ],   // REEL seconds
@@ -368,20 +506,43 @@ ISTV = (function () {
     var vTrack = seq.videoTracks[0];
     var aTrack = seq.audioTracks[0];
     var placed = [];
+    var separateAudio = 0;
+    var itemsByPath = {};
     for (var s = 0; s < reel.segments.length; s++) {
       var span = reel.segments[s];
       var dur = Math.max(0, span.endSec - span.startSec);
       if (dur <= 0) continue;
-      setItemInOut(master, span.startSec, span.endSec);
+      // A span may name its own file: a session recorded as several files is cut
+      // from whichever file sits under that stretch of the timeline.
+      var spanItem = master;
+      if (span.sourcePath) {
+        var key = normPath(span.sourcePath);
+        if (!itemsByPath[key]) itemsByPath[key] = findOrImportItem(span.sourcePath);
+        spanItem = itemsByPath[key];
+        if (!spanItem) {
+          warnings.push(seqName + ": could not find or import " + span.sourcePath + "; that part was left out.");
+          continue;
+        }
+      }
+      setItemInOut(spanItem, span.startSec, span.endSec);
       // insertClip appends at the given reel time on the track.
       try {
-        vTrack.insertClip(master, timeAt(playhead));
+        vTrack.insertClip(spanItem, timeAt(playhead));
       } catch (e1) {
         // Some builds only expose overwriteClip; fall back to it.
-        vTrack.overwriteClip(master, timeAt(playhead));
+        vTrack.overwriteClip(spanItem, timeAt(playhead));
+      }
+      if (span.audio && span.audio.sourcePath) {
+        if (placeSeparateAudio(seq, span.audio, playhead, warnings, seqName)) separateAudio++;
       }
       placed.push({ at: playhead, dur: dur, span: span });
       playhead += dur;
+    }
+    if (separateAudio > 0) {
+      warnings.push(
+        seqName + ": the selected audio is a separate file and was placed on the last audio track; " +
+        "the picture clip's own audio is still on the tracks above it. Mute the one you do not want."
+      );
     }
 
     // Apply the 9:16 reframe to every placed video clip (uniform per reel).
@@ -418,8 +579,37 @@ ISTV = (function () {
       ok: true,
       durationSec: Math.round(playhead * 100) / 100,
       segments: placed.length,
+      separateAudio: separateAudio,
       captions: captionResult,
     };
+  }
+
+  /**
+   * Lay the editor's chosen audio under a span when it comes from a different
+   * file than the picture (a recorder synced on the source timeline). It goes on
+   * the LAST audio track so it does not overwrite the picture clip's own audio,
+   * which Premiere places from A1 down. With a single audio track there is no
+   * free track, so it is left out and the editor is told.
+   */
+  function placeSeparateAudio(seq, audio, atSec, warnings, seqName) {
+    try {
+      var n = seq.audioTracks.numTracks;
+      if (n < 2) {
+        warnings.push(seqName + ": no free audio track for the selected audio file; add it by hand.");
+        return false;
+      }
+      var item = findOrImportItem(audio.sourcePath);
+      if (!item) {
+        warnings.push(seqName + ": could not find or import the selected audio file " + audio.sourcePath);
+        return false;
+      }
+      setItemInOut(item, audio.startSec, audio.endSec);
+      seq.audioTracks[n - 1].overwriteClip(item, timeAt(atSec));
+      return true;
+    } catch (e) {
+      warnings.push(seqName + ": could not place the selected audio file (" + e.toString() + ").");
+      return false;
+    }
   }
 
   /**
@@ -684,6 +874,8 @@ ISTV = (function () {
   return {
     ping: ping,
     getActiveSource: getActiveSource,
+    listSequences: listSequences,
+    getSequenceLayout: getSequenceLayout,
     buildReels: buildReels,
     attachProxy: attachProxy,
     pullCaptions: pullCaptions,

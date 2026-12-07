@@ -208,3 +208,53 @@ test("paths with spaces are passed as single argv entries, never shell-quoted", 
   assert.ok(args.includes(p), "the path appears verbatim as one argument");
   assert.ok(!args.some((a) => a.includes('"')), "no quoting");
 });
+
+// ── audio of one sequence track ────────────────────────────────────────────────
+
+test("audio streams are listed in order with their channel counts", () => {
+  const probe = JSON.stringify({ streams: [
+    { codec_type: "video" },
+    { codec_type: "audio", channels: 2 },
+    { codec_type: "audio", channels: 1 },
+    { codec_type: "audio" },
+  ] });
+  assert.deepEqual(ffmpeg.parseAudioStreams(probe), [
+    { stream: 0, channels: 2 }, { stream: 1, channels: 1 }, { stream: 2, channels: 1 },
+  ]);
+});
+
+test("a channel number is found whether channels share a stream or have one each", () => {
+  const stereo = [{ stream: 0, channels: 2 }];
+  const dualMono = [{ stream: 0, channels: 1 }, { stream: 1, channels: 1 }];
+  assert.deepEqual(ffmpeg.locateChannel(stereo, 1), { stream: 0, channel: 1 });
+  assert.deepEqual(ffmpeg.locateChannel(dualMono, 1), { stream: 1, channel: 0 });
+  assert.equal(ffmpeg.locateChannel(stereo, 2), null); // no such channel: use the whole first stream
+  assert.equal(ffmpeg.locateChannel(stereo, null), null);
+});
+
+test("track audio: each clip is cut to its used range, reduced to mono and placed at its timeline position", () => {
+  const args = ffmpeg.trackAudioArgs([
+    { mediaPath: "/m/a.mov", inSec: 10, durSec: 1800, delaySec: 0, select: { stream: 0, channel: 1 } },
+    { mediaPath: "/m/b.mov", inSec: 0, durSec: 600.5, delaySec: 1800, select: null },
+  ], "/tmp/out.mp3");
+  assert.deepEqual(args.slice(0, 13), [
+    "-y",
+    "-ss", "10.000", "-t", "1800.000", "-i", "/m/a.mov",
+    "-ss", "0.000", "-t", "600.500", "-i", "/m/b.mov",
+  ]);
+  const graph = args[args.indexOf("-filter_complex") + 1];
+  assert.equal(
+    graph,
+    "[0:a:0]pan=mono|c0=c1,aresample=16000,aformat=sample_fmts=fltp:channel_layouts=mono[a0];" +
+      "[1:a:0]aresample=16000,aformat=sample_fmts=fltp:channel_layouts=mono,adelay=1800000:all=1[a1];" +
+      "[a0][a1]amix=inputs=2:duration=longest:normalize=0[out]"
+  );
+  // Same upload contract as the single-file path: mono, 16 kHz, 64k MP3.
+  assert.deepEqual(args.slice(-11), ["-map", "[out]", "-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k", "-codec:a", "libmp3lame", "/tmp/out.mp3"].slice(-11));
+});
+
+test("track audio: a single clip needs no mixer", () => {
+  const args = ffmpeg.trackAudioArgs([{ mediaPath: "/m/a.wav", inSec: 0, durSec: 60, delaySec: 2.5, select: null }], "/tmp/o.mp3");
+  const graph = args[args.indexOf("-filter_complex") + 1];
+  assert.equal(graph, "[0:a:0]aresample=16000,aformat=sample_fmts=fltp:channel_layouts=mono,adelay=2500:all=1[out]");
+});

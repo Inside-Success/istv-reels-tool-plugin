@@ -47,7 +47,31 @@
       <!-- STEP 1 — source + generate -->
       <section class="step" data-step="1" id="step1">
         <h2 class="step-title">Source</h2>
+        <label class="field" id="sequenceField">
+          <span>Sequence</span>
+          <select id="sequenceSelect" title="The sequence to cut reels from. The active sequence is picked for you; choose another if it is the wrong one."></select>
+        </label>
+        <label class="field" id="audioTrackField">
+          <span>Audio track to transcribe</span>
+          <select id="audioTrackSelect" title="Which audio track of the sequence (A1, A2, A3…) is transcribed. Pick the track with the speaker's own microphone."></select>
+        </label>
         <div id="sourceLine" class="source-line muted">Detecting active sequence…</div>
+
+        <label class="field">
+          <span>Transcript</span>
+          <select id="transcriptMode" title="Transcribe the selected audio track, or skip transcription and use a transcript you already have">
+            <option value="transcribe">Transcribe the selected audio track</option>
+            <option value="file">Use a transcript file</option>
+          </select>
+        </label>
+        <div id="transcriptFileRow" class="source-options hidden">
+          <div class="hstack">
+            <button id="transcriptFileBtn" class="btn ghost tiny" title="Choose a word-level JSON transcript: one saved by this tool, a Rev.ai JSON, or a transcript exported from Premiere as JSON">Choose transcript file</button>
+            <span id="transcriptFileLine" class="hint"></span>
+          </div>
+          <div class="hint">Word-level JSON only. Its times must be on this sequence's clock, as they are when the transcript was made from this sequence.</div>
+          <input type="file" id="transcriptFileInput" accept=".json,.prtranscript" class="hidden" />
+        </div>
 
         <label class="field">
           <span>Speaker name</span>
@@ -71,7 +95,7 @@
             <span>Re-transcribe</span>
           </label>
           <div class="hstack">
-            <button id="detectBtn" class="btn ghost tiny" title="Re-read the first video clip on your active timeline as the interview to transcribe">&#8635; Re-detect</button>
+            <button id="detectBtn" class="btn ghost tiny" title="Re-read the project's sequences and jump back to the active one">&#8635; Re-detect</button>
             <button id="viewTranscriptBtn" class="btn ghost tiny hidden" title="Read the transcript and every reel's subtitle lines">Transcript</button>
             <button id="smoothBtn" class="btn ghost tiny" title="Build a lightweight proxy once (~2-3 min) so 4K footage plays back smoothly. Exports still use full 4K quality.">Smooth playback</button>
           </div>
