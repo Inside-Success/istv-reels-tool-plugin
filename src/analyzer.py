@@ -21,6 +21,7 @@ from src.cutter import (
 from src.transcript_segments import build_sentence_segments, format_segments_for_claude
 from src.transcript_snippets import verbatim_from_words
 from src.marketing_doc import normalize_recommendations
+from src import two_person as duo
 
 # Project default: Claude Opus 4.8 only
 CLAUDE_MODELS = {
@@ -273,10 +274,14 @@ def analyze_with_claude(
     *,
     num_reels: int = DEFAULT_NUM_REELS,
     story_mode: bool = False,
+    two_person: bool = False,
 ) -> dict:
     """
     Claude reel selection from segmented transcript + optional brand story.
     Returns analysis with editor_cut_sheet per reel and word timestamps attached.
+
+    two_person: the documentary features two people (a couple, two partners). Both
+    are kept as subjects and the set is balanced between them; see src/two_person.py.
     """
     if num_reels not in VALID_NUM_REELS:
         num_reels = DEFAULT_NUM_REELS
@@ -290,32 +295,60 @@ def analyze_with_claude(
     main_speaker_id = _identify_main_speaker(segments)
 
     _log(progress_cb, f"Built {len(segments)} sentence segments from {len(words):,} words")
-    _log(progress_cb, f"Main speaker identified as Speaker {main_speaker_id}")
+    subjects: list[int] = []
+    if two_person:
+        subjects = duo.identify_subjects(segments)
+        if len(subjects) < 2:
+            _log(progress_cb, f"Two people: only one speaker label (Speaker {subjects[0]}) in the transcript, so both people are likely labelled as one; keeping all of that speaker's words")
+        else:
+            _log(progress_cb, f"Two people: Speaker {subjects[0]} and Speaker {subjects[1]}")
+    else:
+        _log(progress_cb, f"Main speaker identified as Speaker {main_speaker_id}")
     mode_label = "ON (4-5 part series)" if story_mode else "OFF (all standalone)"
     _log(progress_cb, f"Story mode {mode_label}")
     _log(progress_cb, f"Selecting {num_reels} reels...")
-    selection = _call_with_retries(
-        lambda: select_reels(
-            segments,
-            story_mode=story_mode,
-            num_reels=num_reels,
-            model=model,
-            client=client,
-            segmented_text=segmented_text,
-            main_speaker_id=main_speaker_id,
-        ),
-        progress_cb=progress_cb,
-        label="Reel selection",
-    )
-    reels_raw = selection.get("reels") or []
+
+    def _select(extra_note: str = "", label: str = "Reel selection") -> dict:
+        return _call_with_retries(
+            lambda: select_reels(
+                segments,
+                story_mode=story_mode,
+                num_reels=num_reels,
+                model=model,
+                client=client,
+                segmented_text=segmented_text + extra_note,
+                main_speaker_id=main_speaker_id,
+                subject_speakers=subjects if len(subjects) == 2 else None,
+            ),
+            progress_cb=progress_cb,
+            label=label,
+        )
+
+    def _reels_of(sel: dict) -> list[dict]:
+        out = [_normalize_claude_reel(row, idx + 1) for idx, row in enumerate(sel.get("reels") or [])]
+        out.sort(key=lambda r: int(r.get("rank") or r.get("id") or 999))
+        for idx, reel in enumerate(out, start=1):
+            reel["id"] = int(reel.get("rank") or idx)
+        return out[:num_reels]
+
+    selection = _select()
+    reels = _reels_of(selection)
+
+    seg_by_id = {int(s["id"]): s for s in segments if s.get("id") is not None}
+    if len(subjects) == 2:
+        result = duo.balance(reels, seg_by_id, subjects)
+        _log(progress_cb, "Two people: reel time " + ", ".join(f"Speaker {s} {round(result['shares'][s] * 100)}%" for s in subjects))
+        if duo.needs_retry(result, segments):
+            _log(progress_cb, "Two people: one person is under-used, selecting the set once more with a note...")
+            second = _select(duo.retry_note(result), "Reel selection (two-people balance)")
+            second_reels = _reels_of(second)
+            second_result = duo.balance(second_reels, seg_by_id, subjects)
+            if second_reels and second_result["min_share"] > result["min_share"]:
+                selection, reels, result = second, second_reels, second_result
+            _log(progress_cb, "Two people: reel time " + ", ".join(f"Speaker {s} {round(result['shares'][s] * 100)}%" for s in subjects))
+
     documentary_summary = str(selection.get("documentary_summary") or "").strip()
     recommendations = normalize_recommendations(selection.get("recommendations") or {})
-
-    reels = [_normalize_claude_reel(row, idx + 1) for idx, row in enumerate(reels_raw)]
-    reels.sort(key=lambda r: int(r.get("rank") or r.get("id") or 999))
-    for idx, reel in enumerate(reels, start=1):
-        reel["id"] = int(reel.get("rank") or idx)
-    reels = reels[:num_reels]
 
     _log(progress_cb, "Crafting brand story...")
     brand = _call_with_retries(
@@ -341,7 +374,16 @@ def analyze_with_claude(
         float(transcript.get("duration") or 0),
         story_mode=story_mode,
         main_speaker_id=main_speaker_id,
+        allowed_speakers=set(subjects) if two_person else None,
     )
+
+    if two_person:
+        analysis["two_person"] = True
+        if len(subjects) == 2:
+            final = duo.balance(analysis["reels"], seg_by_id, subjects)
+            analysis["speaker_balance"] = {"subjects": subjects, "shares": {str(s): round(v, 3) for s, v in final["shares"].items()}}
+            for reel in analysis["reels"]:
+                reel["lead_speaker"] = duo.lead_speaker(reel, seg_by_id, subjects)
 
     _log(progress_cb, "Filling verbatim transcript text for each cut window...")
     _attach_verbatim_for_segments(analysis, transcript)
@@ -362,8 +404,13 @@ def select_reels(
     segmented_text: str | None = None,
     api_key: str | None = None,
     main_speaker_id: int = 0,
+    subject_speakers: list[int] | None = None,
 ) -> dict:
-    """Call Claude with the marketing-package analyzer prompt."""
+    """Call Claude with the marketing-package analyzer prompt.
+
+    subject_speakers: the two speaker ids of a two-person documentary. When given,
+    the one-speaker rule is swapped for the two-people rules (src/two_person.py).
+    """
     if num_reels not in VALID_NUM_REELS:
         num_reels = DEFAULT_NUM_REELS
 
@@ -376,8 +423,15 @@ def select_reels(
         segmented_text = format_segments_for_claude(segments)
 
     block = STORY_ON_BLOCK if story_mode else STORY_OFF_BLOCK
+    base = ANALYZER_PROMPT
+    if subject_speakers and len(subject_speakers) == 2:
+        base = (
+            duo.two_person_prompt(ANALYZER_PROMPT)
+            .replace("{{SUBJECT_A}}", str(int(subject_speakers[0])))
+            .replace("{{SUBJECT_B}}", str(int(subject_speakers[1])))
+        )
     system = (
-        ANALYZER_PROMPT.replace("{{STORY_MODE_BLOCK}}", block.replace("{{NUM_REELS}}", str(num_reels)))
+        base.replace("{{STORY_MODE_BLOCK}}", block.replace("{{NUM_REELS}}", str(num_reels)))
         .replace("{{ISTV_ACCOUNTS}}", ISTV_ACCOUNTS)
         .replace("{{LENGTH_RULE}}", _length_rule())
         .replace("{{MAIN_SPEAKER_ID}}", str(int(main_speaker_id)))
@@ -863,8 +917,14 @@ def _normalize_cut_sheets(
     *,
     story_mode: bool = False,
     main_speaker_id: int = 0,
+    allowed_speakers: set[int] | None = None,
 ) -> None:
-    """Build word-accurate cut sheets from v2 sentence segment picks."""
+    """Build word-accurate cut sheets from v2 sentence segment picks.
+
+    allowed_speakers: whose words a reel may hold. Defaults to the main speaker
+    alone; a two-person documentary passes both people.
+    """
+    allowed = allowed_speakers or {main_speaker_id}
     tmax = max(0.0, float(transcript_duration or 0.0))
     words = normalize_word_timings(words)
     protect_ends = True
@@ -884,7 +944,7 @@ def _normalize_cut_sheets(
         if raw_ids and seg_by_id:
             filtered_ids = [
                 sid for sid in raw_ids
-                if int(seg_by_id.get(sid, {}).get("speaker", main_speaker_id) or 0) == main_speaker_id
+                if int(seg_by_id.get(sid, {}).get("speaker", main_speaker_id) or 0) in allowed
             ]
             if filtered_ids:
                 reel["segment_ids"] = filtered_ids
@@ -949,8 +1009,15 @@ def _normalize_cut_sheets(
 
         sheet = _cap_playback_rows(sheet, soft_dur)
         if _playback_total_seconds(sheet) < min_dur and len(sheet) == 1 and tmax > 0:
+            # Extend only through the same person's words as the reel's last pick.
+            extend_speaker = main_speaker_id
+            if allowed_speakers:
+                picked = extract_reel_segment_ids(reel)
+                last_seg = seg_by_id.get(picked[-1]) if picked else None
+                if last_seg is not None and int(last_seg.get("speaker", main_speaker_id) or 0) in allowed:
+                    extend_speaker = int(last_seg.get("speaker", main_speaker_id) or 0)
             sheet = _maybe_extend_playback_rows(
-                sheet, min_dur, tmax, seg_by_id=seg_by_id, main_speaker_id=main_speaker_id
+                sheet, min_dur, tmax, seg_by_id=seg_by_id, main_speaker_id=extend_speaker
             )
             sheet = _cap_playback_rows(sheet, soft_dur)
 
