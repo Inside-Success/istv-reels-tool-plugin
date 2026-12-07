@@ -179,6 +179,7 @@ def _run_selection(
     num_reels: int,
     *,
     cleaned_words: list | None = None,
+    two_person: bool = False,
 ) -> None:
     """Clean the transcript + run Claude reel selection (v2_test2 profile).
 
@@ -230,6 +231,7 @@ def _run_selection(
             progress_cb=cb,
             num_reels=num_reels,
             story_mode=False,
+            two_person=two_person,
         )
         _set(
             job_id,
@@ -301,7 +303,10 @@ async def transcribe(request: Request) -> dict:
 async def select(request: Request) -> dict:
     """Receive a word-level transcript + params, return Claude reel cut instructions.
 
-    Body JSON: { "transcript": {...}, "name": "Speaker Name", "num_reels": 10 }
+    Body JSON: { "transcript": {...}, "name": "Speaker Name", "num_reels": 10, "two_person": false }
+
+    two_person (optional): the documentary features two people, so reels use both
+    of them, balanced, instead of only whoever talks the most.
     """
     payload = await request.json()
     transcript = payload.get("transcript")
@@ -312,6 +317,7 @@ async def select(request: Request) -> dict:
         num_reels = int(payload.get("num_reels") or 10)
     except (TypeError, ValueError):
         num_reels = 10
+    two_person = payload.get("two_person") is True
 
     job_id = uuid.uuid4().hex[:12]
     _create(
@@ -329,6 +335,7 @@ async def select(request: Request) -> dict:
         transcript=transcript,
         name=name,
         num_reels=num_reels,
+        two_person=two_person,
         cleaned_words=None,
         # Counts restarts that auto-resumed this job (see _bootstrap_jobs). Caps
         # a poison-pill transcript from re-billing the Claude call forever across
@@ -336,7 +343,10 @@ async def select(request: Request) -> dict:
         resume_attempts=0,
     )
     threading.Thread(
-        target=_run_selection, args=(job_id, transcript, name, num_reels), daemon=True
+        target=_run_selection,
+        args=(job_id, transcript, name, num_reels),
+        kwargs={"two_person": two_person},
+        daemon=True,
     ).start()
     return {"job_id": job_id}
 
@@ -404,7 +414,7 @@ def _bootstrap_jobs() -> None:
                 threading.Thread(
                     target=_run_selection,
                     args=(job_id, transcript, data.get("name") or "", data.get("num_reels") or 10),
-                    kwargs={"cleaned_words": data.get("cleaned_words")},
+                    kwargs={"cleaned_words": data.get("cleaned_words"), "two_person": data.get("two_person") is True},
                     daemon=True,
                 ).start()
 

@@ -356,6 +356,7 @@ const els = {
   smoothBtn: $("smoothBtn"),
   speaker: $("speaker"),
   numReels: $("numReels"),
+  twoPerson: $("twoPerson"),
   forceTranscribe: $("forceTranscribe"),
   generateBtn: $("generateBtn"),
   transcriptModal: $("transcriptModal"),
@@ -843,6 +844,7 @@ async function generate() {
     const num = Math.max(1, Math.min(20, parseInt(els.numReels.value, 10) || 10));
     const analysis = await backend.selectReels(transcript, name, num, {
       onStatus: (s) => pipeMsg(s.message || "Selecting…"),
+      twoPerson: Boolean(els.twoPerson && els.twoPerson.checked),
     });
     stepState("select", "done");
 

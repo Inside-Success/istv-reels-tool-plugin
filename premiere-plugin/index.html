@@ -57,6 +57,10 @@
           <span>How many reels</span>
           <input id="numReels" type="number" min="1" max="20" value="10" title="How many reels to generate from the interview" />
         </label>
+        <label class="check" title="Tick for a documentary with two people on camera, such as a couple or two business partners. Reels then use both of them, balanced, instead of only whoever talks the most. Leave unticked for a one-person interview.">
+          <input id="twoPerson" type="checkbox" />
+          <span>Two-person documentary (both people in the reels)</span>
+        </label>
 
         <button id="generateBtn" class="btn primary block big" disabled title="Extract audio, transcribe it, then pick the best moments">Generate the reels</button>
 

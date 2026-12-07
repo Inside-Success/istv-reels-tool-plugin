@@ -6,6 +6,27 @@ each session instead of editing old ones.
 
 ---
 
+## 2026-12-08 — v1.3.0: two-person documentaries
+
+- Reviewers reported that for a couple's episode (Couples Empire) the reels were
+  nearly all one person. Cause: selection keeps only whoever talks the most and
+  drops every other speaker's words, by design for one-person interviews.
+- New option in the panel, under "How many reels": **Two-person documentary
+  (both people in the reels)**. Unticked, nothing changes: the request, prompt and
+  cut rules are the same as before.
+- Ticked, the backend finds the two people who talk the most (the interviewer is
+  left out), and swaps the one-speaker rule in the prompt for two-people rules:
+  both people's words are allowed, neither should carry under ~40% of reel time,
+  and the set mixes reels led by each person with duo reels. Code keeps only those
+  two speakers, and if one person still gets under 35% of the reel time (while
+  talking enough to have more), selection runs once more with a note. Each reel
+  gets `lead_speaker`; the analysis gets `speaker_balance`.
+- If the transcript has only one speaker label (both people labelled as one),
+  it falls back to keeping all of that speaker's words and says so in the log.
+- Code: `src/two_person.py` (new), small changes in `src/analyzer.py`,
+  `backend/app.py`, `premiere-plugin/index.html`, `js/main.js`, `js/backend.js`.
+  Tests: `tests/test_two_person.py` (new, 10), two new plugin tests.
+
 ## 2026-09-03 — v1.2.3: fix empty-transcript 400 from wrong Premiere source
 
 - Traced `{"detail":"Missing transcript.words"}` to completed Rev.ai jobs with
