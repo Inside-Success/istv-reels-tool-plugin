@@ -152,6 +152,11 @@ def main() -> None:
         default="",
         help="Job folder with analysis.json (for --export-only; default: generated_data/<prefix>_updated_v2_test2)",
     )
+    parser.add_argument(
+        "--viral-reels",
+        action="store_true",
+        help="Viral Reels Shoot: one reel per answered question, best take of each line only",
+    )
     args = parser.parse_args()
 
     video: Path | None = None
@@ -269,6 +274,7 @@ def main() -> None:
         progress_cb=lambda m: print(f"  {m}", flush=True),
         num_reels=args.num_reels,
         story_mode=False,
+        viral_reels=args.viral_reels,
     )
 
     bundle = OUTPUT_ROOT / job_id

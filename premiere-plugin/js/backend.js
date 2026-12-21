@@ -231,21 +231,25 @@ async function transcribe(audioPath, { onUpload, onStatus } = {}) {
   return final.transcript;
 }
 
-/** The /select body. `two_person` is sent only when ticked, so a one-person request is unchanged. */
-function buildSelectBody(transcript, name, numReels, { twoPerson = false } = {}) {
+/**
+ * The /select body. `two_person` and `viral_reels` are sent only when asked for,
+ * so a regular request is byte-for-byte unchanged.
+ */
+function buildSelectBody(transcript, name, numReels, { twoPerson = false, viralReels = false } = {}) {
   const body = { transcript, name, num_reels: numReels };
   if (twoPerson) body.two_person = true;
+  if (viralReels) body.viral_reels = true;
   return body;
 }
 
 /** POST /select then poll → resolves with the analysis (reels + metadata). */
-async function selectReels(transcript, name, numReels, { onStatus, twoPerson = false } = {}) {
+async function selectReels(transcript, name, numReels, { onStatus, twoPerson = false, viralReels = false } = {}) {
   if (!hasTranscriptWords(transcript)) {
     throw new Error(
       "Transcription returned no spoken words. Confirm the selected source contains audible speech for its full duration, then tick Re-transcribe and try again."
     );
   }
-  const { job_id } = await postJSON("/select", buildSelectBody(transcript, name, numReels, { twoPerson }));
+  const { job_id } = await postJSON("/select", buildSelectBody(transcript, name, numReels, { twoPerson, viralReels }));
   const final = await pollJob(job_id, { onStatus });
   return final.analysis;
 }

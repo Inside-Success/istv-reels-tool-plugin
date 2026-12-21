@@ -505,10 +505,17 @@ def build_reel_cut_sheet(
     video_duration: float = 0.0,
     protect_ends: bool = False,
     max_len: float | None = None,
+    viral_reels: bool = False,
 ) -> list[dict]:
     """
     Build editor_cut_sheet rows from whole sentence segment ids.
     Splits non-contiguous ids into separate spans (stitch / hook-pull).
+
+    viral_reels: a Viral Reels Shoot, raw footage with retakes. The segments next to
+    a picked take are usually the flubbed takes Claude left out on purpose, so
+    nothing is added around the picks: no setup lines at the head, no bridges
+    between picks, no extra sentence at the tail and no words past the last
+    picked word. Only trimming (dedupe, length cap, dangling tail) still runs.
     """
     cap = max_len if max_len is not None else reel_max_seconds()
     # Soft window: allow a few extra seconds so the reel ends on a finished thought.
@@ -520,29 +527,34 @@ def build_reel_cut_sheet(
     if not segment_ids or not seg_by_id:
         return []
 
-    if profile_is_v2():
+    if profile_is_v2() or viral_reels:
+        # Two near-identical lines in one reel are two takes of the same line.
         segment_ids = _dedupe_repeated_segments(segment_ids, seg_by_id)
 
     if order_mode == "chronological":
         segment_ids = sorted(segment_ids)
-        if context_aware_enabled():
+        if context_aware_enabled() and not viral_reels:
             segment_ids = _extend_context_head_ids(segment_ids, seg_by_id, soft_cap)
 
-    segment_ids = _fill_context_bridges(segment_ids, seg_by_id, cap)
-    segment_ids = _extend_resolved_tail_ids(segment_ids, seg_by_id, soft_cap)
-    segment_ids = _cap_segment_ids(segment_ids, seg_by_id, soft_cap, protect_ends=protect_ends)
-    segment_ids = _extend_resolved_tail_ids(segment_ids, seg_by_id, soft_cap)
-    segment_ids = _trim_dangling_tail_ids(segment_ids, seg_by_id)
-    # Trimming retreats backward and can free up room under soft_cap that the
-    # pre-trim extend pass never had — re-check whether the (now shorter) tail
-    # can resolve into the next same-speaker segment before finalizing.
-    segment_ids = _extend_resolved_tail_ids(segment_ids, seg_by_id, soft_cap)
+    if viral_reels:
+        segment_ids = _cap_segment_ids(segment_ids, seg_by_id, soft_cap, protect_ends=protect_ends)
+        segment_ids = _trim_dangling_tail_ids(segment_ids, seg_by_id)
+    else:
+        segment_ids = _fill_context_bridges(segment_ids, seg_by_id, cap)
+        segment_ids = _extend_resolved_tail_ids(segment_ids, seg_by_id, soft_cap)
+        segment_ids = _cap_segment_ids(segment_ids, seg_by_id, soft_cap, protect_ends=protect_ends)
+        segment_ids = _extend_resolved_tail_ids(segment_ids, seg_by_id, soft_cap)
+        segment_ids = _trim_dangling_tail_ids(segment_ids, seg_by_id)
+        # Trimming retreats backward and can free up room under soft_cap that the
+        # pre-trim extend pass never had — re-check whether the (now shorter) tail
+        # can resolve into the next same-speaker segment before finalizing.
+        segment_ids = _extend_resolved_tail_ids(segment_ids, seg_by_id, soft_cap)
     reel["segment_ids"] = segment_ids
 
     runs = _contiguous_runs(segment_ids)
     rows: list[dict] = []
     for run_ids in runs[:MAX_REEL_SPANS]:
-        row = _resolve_run(words, run_ids, seg_by_id, video_duration)
+        row = _resolve_run(words, run_ids, seg_by_id, video_duration, extend_words=not viral_reels)
         if row:
             rows.append(row)
 
@@ -554,6 +566,7 @@ def build_reel_cut_sheet(
         video_duration,
         max_len=soft_cap,
         protect_ends=protect_ends,
+        extend_words=not viral_reels,
     )
     if trimmed:
         logger.warning(
@@ -634,7 +647,10 @@ def _resolve_run(
     run_ids: list[int],
     seg_by_id: dict[int, dict],
     video_duration: float,
+    extend_words: bool = True,
 ) -> dict | None:
+    """extend_words=False keeps the cut at the last picked word (viral reels mode):
+    the words after it may belong to a retake, so they are never pulled in."""
     segs = [seg_by_id[i] for i in run_ids if i in seg_by_id]
     if not segs:
         return None
@@ -665,12 +681,13 @@ def _resolve_run(
         end = max(end, min(_float(last_word.get("end")) + NATURAL_TAIL_PAUSE, ceiling))
         # Deliberate continuation may cross the boundary only when the phrase truly continues
         # (e.g. "into my" -> "career"); it has its own gap/continuation checks.
-        end = _extend_end_through_continuation_words(
-            words_by_index,
-            wi_end,
-            end,
-            duration,
-        )
+        if extend_words:
+            end = _extend_end_through_continuation_words(
+                words_by_index,
+                wi_end,
+                end,
+                duration,
+            )
         # Trim only a trailing connector pulled in PAST the selection — never truncate inside it.
         end = _clamp_end_to_emotional_landing(words_by_index, wi_start, wi_end, end)
     if end <= start:
@@ -886,6 +903,7 @@ def _cap_reel_duration(
     *,
     max_len: float = MAX_REEL_SECONDS,
     protect_ends: bool = False,
+    extend_words: bool = True,
 ) -> tuple[list[dict], bool]:
     trimmed = False
     ids = list(segment_ids)
@@ -904,7 +922,7 @@ def _cap_reel_duration(
         runs = _contiguous_runs(ids)[:MAX_REEL_SPANS]
         rows = []
         for run_ids in runs:
-            row = _resolve_run(words, run_ids, seg_by_id, video_duration)
+            row = _resolve_run(words, run_ids, seg_by_id, video_duration, extend_words=extend_words)
             if row:
                 rows.append(row)
 

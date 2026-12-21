@@ -6,6 +6,32 @@ each session instead of editing old ones.
 
 ---
 
+## 2026-12-21 — Viral reels button (Viral Reels Shoot)
+
+- New **Viral reels** button under **Generate the reels** in the panel, for a
+  client's Viral Reels Shoot: the rapid-fire, unscripted Q&A where they answer
+  the Viral Reels Questions (up to 60), each opening on its "Start with" line,
+  with retakes whenever they stumble. **Generate the reels** (the feature
+  documentary) is unchanged.
+- The request sends `viral_reels: true` to `/select`. The backend then uses
+  `VIRAL_REELS_PROMPT` in place of the documentary prompt: one reel per answered
+  question, one clear idea for a stranger, a hook in the first 2 seconds, the
+  client's own edginess level, and only the best take of each line (no
+  questions, flubs, restarts or crew talk). There are no brand-story reels and
+  no "cover the whole documentary" rule. "How many reels" is the most it makes
+  (up to 30); it returns fewer when there aren't enough strong answers.
+- The cutter adds nothing around the picked takes for these reels: no setup
+  lines, gap bridges, tail sentence or words past the last picked word. Those
+  steps would otherwise put skipped takes back in.
+- Safe with what is already in use: without `viral_reels` every request is the
+  same as before, so older panel builds are unaffected. A new panel on a
+  backend that hasn't been redeployed gets regular reels and a warning.
+- CLI: `python generate_reels.py --viral-reels ...`.
+- Tests: `tests/test_viral_reels.py`, plus plugin tests for the button and the
+  request body.
+
+---
+
 ## 2026-12-08 — v1.4.0: pick the sequence and the audio track, or load a transcript
 
 - The panel used to take one clip from the active timeline and transcribe that

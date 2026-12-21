@@ -160,7 +160,7 @@ function makeElement(tagName) {
   return el;
 }
 
-function bootPanel({ withoutSequenceApi = false, withBroll = false } = {}) {
+function bootPanel({ withoutSequenceApi = false, withBroll = false, selectAnswer = () => ANALYSIS } = {}) {
   const host = makeHost({ withBroll });
   if (withoutSequenceApi) {
     // An older host script / Premiere build with no way to list sequences.
@@ -198,8 +198,10 @@ function bootPanel({ withoutSequenceApi = false, withBroll = false } = {}) {
   backend.verifyToken = async () => ({ ok: true });
   backend.uploadAudio = async () => { throw new Error("test must not upload audio"); };
   backend.selectReels = async (transcript, name, num, opts) => {
-    selectCalls.push({ words: transcript.words.length, name, num, twoPerson: opts.twoPerson });
-    return ANALYSIS;
+    const call = { words: transcript.words.length, name, num, twoPerson: opts.twoPerson };
+    if (opts.viralReels) call.viralReels = true;
+    selectCalls.push(call);
+    return selectAnswer(opts);
   };
 
   delete require.cache[path.join(EXT_ROOT, "js", "main.js")];
@@ -330,4 +332,37 @@ test("with Cut every track ticked, the reel carries B-roll and every audio track
   assert.equal(reel.audioTracks[0].clips.numItems, 2);
   assert.equal(reel.audioTracks[1].clips.numItems, 1);
   assert.equal(reel.videoTracks[1].clips.numItems, 1);
+});
+
+test("Viral reels sends viral_reels; the regular button does not", async () => {
+  const panel = bootPanel({ selectAnswer: (opts) => (opts.viralReels ? { ...ANALYSIS, viral_reels: true } : ANALYSIS) });
+  await panel.ready();
+  await settle();
+  const file = path.join(SANDBOX, "viral.json");
+  fs.writeFileSync(file, JSON.stringify(TRANSCRIPT));
+  panel.el("transcriptMode").value = "file";
+  panel.el("transcriptMode").listeners.change();
+  assert.equal(panel.el("viralBtn").disabled, true, "waits for the transcript file like Generate does");
+  panel.el("transcriptFileInput").listeners.change({ target: { files: [{ path: file }], value: "x" } });
+  assert.equal(panel.el("viralBtn").disabled, false);
+
+  await panel.el("viralBtn").listeners.click();
+  await settle();
+  await panel.el("generateBtn").listeners.click();
+  await settle();
+  assert.deepEqual(panel.selectCalls.map((c) => c.viralReels === true), [true, false]);
+});
+
+test("Viral reels warns when the backend has not been updated for it", async () => {
+  const panel = bootPanel(); // this backend returns regular reels with no viral_reels mark
+  await panel.ready();
+  await settle();
+  const file = path.join(SANDBOX, "viral-old-backend.json");
+  fs.writeFileSync(file, JSON.stringify(TRANSCRIPT));
+  panel.el("transcriptMode").value = "file";
+  panel.el("transcriptMode").listeners.change();
+  panel.el("transcriptFileInput").listeners.change({ target: { files: [{ path: file }], value: "x" } });
+  await panel.el("viralBtn").listeners.click();
+  await settle();
+  assert.match(panel.el("toast").textContent, /backend has not been updated for Viral reels/);
 });

@@ -299,6 +299,19 @@ often produces valid JSON on a same-prompt retry.
 
 ---
 
+### 4d. Viral Reels (`VIRAL_REELS_PROMPT`)
+
+When a request carries `viral_reels: true` (the panel's **Viral reels** button,
+or `--viral-reels` on the CLI), `select_reels()` uses `VIRAL_REELS_PROMPT`
+instead of `ANALYZER_PROMPT`. It is for a Viral Reels Shoot, not the feature
+documentary: a rapid-fire Q&A with retakes. One reel per answered question, best
+take of each line only, up to `num_reels` (capped at `VIRAL_MAX_REELS = 30`,
+not forced to 3/5/10/12). The one-speaker section is copied from
+`ANALYZER_PROMPT`, so the two-person rewrite still applies. The V2 addendum is
+not added. In `cutter.py`, `build_reel_cut_sheet(..., viral_reels=True)` skips
+the head extension, gap bridges, tail extension and word-level continuation,
+since the segments next to a good take are usually the bad takes.
+
 ## 5. Cut-boundary math (`src/cutter.py`)
 
 Claude only returns **segment ids**. This module is what turns those ids into
