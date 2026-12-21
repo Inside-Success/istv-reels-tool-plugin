@@ -1,6 +1,6 @@
-"""New viral reels (good takes): raw footage with retakes keeps only the picked takes.
+"""Viral reels: a Viral Reels Shoot (rapid-fire Q&A with retakes) keeps only the picked takes.
 
-Run from the repo root:  python -m unittest tests.test_good_takes
+Run from the repo root:  python -m unittest tests.test_viral_reels
 No network: the Claude calls are replaced with fakes that return chosen segment ids.
 """
 from __future__ import annotations
@@ -71,25 +71,36 @@ class Segments(unittest.TestCase):
 
 
 class Prompt(unittest.TestCase):
-    def test_good_takes_adds_the_rule_on_top_of_the_normal_prompt(self):
+    def _system(self, **kwargs) -> str:
         client = _FakeClient(['{"reels": []}'])
-        analyzer.select_reels(SEGMENTS, client=client, segmented_text="x", good_takes=True)
-        system = client.calls[0]["system"]
-        self.assertIn("# GOOD TAKES ONLY", system)
-        self.assertIn("# ONE SPEAKER ONLY (hard rule)", system)
-        self.assertIn('"reels": [', system)
+        analyzer.select_reels(SEGMENTS, client=client, segmented_text="x", **kwargs)
+        return client.calls[0]["system"]
 
-    def test_regular_reels_do_not_get_the_rule(self):
-        client = _FakeClient(['{"reels": []}'])
-        analyzer.select_reels(SEGMENTS, client=client, segmented_text="x")
-        self.assertNotIn("GOOD TAKES", client.calls[0]["system"])
+    def test_viral_reels_uses_its_own_prompt_not_the_documentary_one(self):
+        system = self._system(viral_reels=True, num_reels=25, main_speaker_id=SPEAKER)
+        self.assertIn("Viral Reels Shoot", system)
+        self.assertIn("# One answer = one reel", system)
+        self.assertIn("# GOOD TAKES ONLY (hard rule)", system)
+        self.assertIn("# ONE SPEAKER ONLY (hard rule)", system)
+        self.assertIn("Make up to 25 reels", system, "the viral count is not forced to 3/5/10/12")
+        self.assertNotIn("BRAND STORY REELS", system)
+        self.assertNotIn("cover the WHOLE documentary", system)
+        self.assertNotIn("{{", system)
+
+    def test_viral_reels_count_is_capped(self):
+        self.assertIn(f"Make up to {analyzer.VIRAL_MAX_REELS} reels", self._system(viral_reels=True, num_reels=500))
+
+    def test_regular_reels_keep_the_documentary_prompt(self):
+        system = self._system()
+        self.assertIn("BRAND STORY REELS", system)
+        self.assertNotIn("Viral Reels Shoot", system)
+        self.assertNotIn("GOOD TAKES", system)
 
     def test_works_with_two_person_mode(self):
-        client = _FakeClient(['{"reels": []}'])
-        analyzer.select_reels(SEGMENTS, client=client, segmented_text="x", subject_speakers=[0, 1], good_takes=True)
-        system = client.calls[0]["system"]
+        system = self._system(subject_speakers=[0, 1], viral_reels=True)
         self.assertIn("# TWO PEOPLE (hard rule)", system)
-        self.assertIn("# GOOD TAKES ONLY", system)
+        self.assertIn("Viral Reels Shoot", system)
+        self.assertNotIn("ONE SPEAKER ONLY", system)
         self.assertNotIn("{{", system)
 
 
@@ -99,18 +110,18 @@ class Cutter(unittest.TestCase):
         sheet = build_reel_cut_sheet(WORDS, reel, SEGMENTS, video_duration=120.0, max_len=90.0, **kwargs)
         return sheet, reel["segment_ids"]
 
-    def test_good_takes_keeps_only_the_picked_takes(self):
-        _sheet, ids = self._sheet([3, 4, 6], good_takes=True)
+    def test_viral_reels_keeps_only_the_picked_takes(self):
+        _sheet, ids = self._sheet([3, 4, 6], viral_reels=True)
         self.assertEqual(ids, [3, 4, 6], "the flubbed take, the crew line and the duplicate stay out")
 
     def test_regular_mode_still_bridges_the_gap(self):
         # The regular cutter fills short gaps between picks; that is what would put a
-        # bad take back in raw footage, and why good-takes mode turns it off.
+        # bad take back in raw footage, and why viral reels mode turns it off.
         _sheet, ids = self._sheet([3, 4, 6])
         self.assertIn(5, ids)
 
-    def test_good_takes_never_cuts_past_the_last_picked_word(self):
-        sheet, _ids = self._sheet([3, 4], good_takes=True)
+    def test_viral_reels_never_cuts_past_the_last_picked_word(self):
+        sheet, _ids = self._sheet([3, 4], viral_reels=True)
         last_word_end = float(WORDS[int(SEGMENTS[4]["word_end_index"])]["end"])
         next_word_start = float(WORDS[int(SEGMENTS[5]["word_start_index"])]["start"])
         self.assertLess(float(sheet[-1]["end_time_seconds"]), next_word_start)
@@ -134,16 +145,16 @@ class AnalyzeEndToEnd(unittest.TestCase):
         reel = {"rank": 1, "segment_ids": ids, "title": "t", "caption": "c", "spoken_hook": "h", "order_mode": "chronological"}
         return json.dumps({"reels": [reel], "documentary_summary": "s", "recommendations": {}})
 
-    def test_good_takes_run_marks_the_analysis_and_keeps_the_picks(self):
-        analysis, fake = self._run(self._answer([3, 4, 6]), good_takes=True)
-        self.assertIn("# GOOD TAKES ONLY", fake.calls[0]["system"])
-        self.assertTrue(analysis["good_takes"])
+    def test_viral_reels_run_marks_the_analysis_and_keeps_the_picks(self):
+        analysis, fake = self._run(self._answer([3, 4, 6]), viral_reels=True)
+        self.assertIn("Viral Reels Shoot", fake.calls[0]["system"])
+        self.assertTrue(analysis["viral_reels"])
         self.assertEqual(analysis["reels"][0]["segment_ids"], [3, 4, 6])
 
     def test_regular_run_is_unmarked(self):
         analysis, fake = self._run(self._answer([3, 4, 6]))
-        self.assertNotIn("GOOD TAKES", fake.calls[0]["system"])
-        self.assertNotIn("good_takes", analysis)
+        self.assertNotIn("Viral Reels Shoot", fake.calls[0]["system"])
+        self.assertNotIn("viral_reels", analysis)
 
 
 if __name__ == "__main__":

@@ -199,7 +199,7 @@ function bootPanel({ withoutSequenceApi = false, withBroll = false, selectAnswer
   backend.uploadAudio = async () => { throw new Error("test must not upload audio"); };
   backend.selectReels = async (transcript, name, num, opts) => {
     const call = { words: transcript.words.length, name, num, twoPerson: opts.twoPerson };
-    if (opts.goodTakes) call.goodTakes = true;
+    if (opts.viralReels) call.viralReels = true;
     selectCalls.push(call);
     return selectAnswer(opts);
   };
@@ -334,8 +334,8 @@ test("with Cut every track ticked, the reel carries B-roll and every audio track
   assert.equal(reel.videoTracks[1].clips.numItems, 1);
 });
 
-test("New viral reels asks for good takes only; the regular button does not", async () => {
-  const panel = bootPanel({ selectAnswer: (opts) => (opts.goodTakes ? { ...ANALYSIS, good_takes: true } : ANALYSIS) });
+test("Viral reels sends viral_reels; the regular button does not", async () => {
+  const panel = bootPanel({ selectAnswer: (opts) => (opts.viralReels ? { ...ANALYSIS, viral_reels: true } : ANALYSIS) });
   await panel.ready();
   await settle();
   const file = path.join(SANDBOX, "viral.json");
@@ -350,11 +350,11 @@ test("New viral reels asks for good takes only; the regular button does not", as
   await settle();
   await panel.el("generateBtn").listeners.click();
   await settle();
-  assert.deepEqual(panel.selectCalls.map((c) => c.goodTakes === true), [true, false]);
+  assert.deepEqual(panel.selectCalls.map((c) => c.viralReels === true), [true, false]);
 });
 
-test("New viral reels warns when the backend has not been updated for it", async () => {
-  const panel = bootPanel(); // this backend returns regular reels with no good_takes mark
+test("Viral reels warns when the backend has not been updated for it", async () => {
+  const panel = bootPanel(); // this backend returns regular reels with no viral_reels mark
   await panel.ready();
   await settle();
   const file = path.join(SANDBOX, "viral-old-backend.json");
@@ -364,5 +364,5 @@ test("New viral reels warns when the backend has not been updated for it", async
   panel.el("transcriptFileInput").listeners.change({ target: { files: [{ path: file }], value: "x" } });
   await panel.el("viralBtn").listeners.click();
   await settle();
-  assert.match(panel.el("toast").textContent, /backend has not been updated for New viral reels/);
+  assert.match(panel.el("toast").textContent, /backend has not been updated for Viral reels/);
 });

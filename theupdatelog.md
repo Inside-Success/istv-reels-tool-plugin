@@ -6,24 +6,28 @@ each session instead of editing old ones.
 
 ---
 
-## 2026-12-21 — New viral reels (good takes only)
+## 2026-12-21 — Viral reels button (Viral Reels Shoot)
 
-- New **New viral reels** button under **Generate the reels** in the panel, for
-  raw footage where the speaker does several takes of a line. It runs the same
-  steps, but Claude keeps only the best take of each line and leaves out flubs,
-  restarts, "let me do that again" and crew talk.
-- How it works: the request sends `good_takes: true` to `/select`. The backend
-  adds `GOOD_TAKES_ADDENDUM` on top of the normal reel prompt (the prompt itself
-  is not replaced, so two-person mode still works), and the cutter adds nothing
-  around the picked takes: no setup lines, no gap bridges, no tail sentence and
-  no words past the last picked word. Those steps would otherwise put the
-  skipped takes back in.
-- Safe with what is already in use: without `good_takes` every request is the
-  same as before, so older panel builds and the **Generate the reels** button
-  are unchanged. If a new panel talks to a backend that hasn't been redeployed,
-  it gets regular reels and shows a warning saying so.
-- CLI: `python generate_reels.py --good-takes ...`.
-- Tests: `tests/test_good_takes.py`, plus plugin tests for the button and the
+- New **Viral reels** button under **Generate the reels** in the panel, for a
+  client's Viral Reels Shoot: the rapid-fire, unscripted Q&A where they answer
+  the Viral Reels Questions (up to 60), each opening on its "Start with" line,
+  with retakes whenever they stumble. **Generate the reels** (the feature
+  documentary) is unchanged.
+- The request sends `viral_reels: true` to `/select`. The backend then uses
+  `VIRAL_REELS_PROMPT` in place of the documentary prompt: one reel per answered
+  question, one clear idea for a stranger, a hook in the first 2 seconds, the
+  client's own edginess level, and only the best take of each line (no
+  questions, flubs, restarts or crew talk). There are no brand-story reels and
+  no "cover the whole documentary" rule. "How many reels" is the most it makes
+  (up to 30); it returns fewer when there aren't enough strong answers.
+- The cutter adds nothing around the picked takes for these reels: no setup
+  lines, gap bridges, tail sentence or words past the last picked word. Those
+  steps would otherwise put skipped takes back in.
+- Safe with what is already in use: without `viral_reels` every request is the
+  same as before, so older panel builds are unaffected. A new panel on a
+  backend that hasn't been redeployed gets regular reels and a warning.
+- CLI: `python generate_reels.py --viral-reels ...`.
+- Tests: `tests/test_viral_reels.py`, plus plugin tests for the button and the
   request body.
 
 ---
