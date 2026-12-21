@@ -180,6 +180,7 @@ def _run_selection(
     *,
     cleaned_words: list | None = None,
     two_person: bool = False,
+    good_takes: bool = False,
 ) -> None:
     """Clean the transcript + run Claude reel selection (v2_test2 profile).
 
@@ -232,6 +233,7 @@ def _run_selection(
             num_reels=num_reels,
             story_mode=False,
             two_person=two_person,
+            good_takes=good_takes,
         )
         _set(
             job_id,
@@ -303,10 +305,14 @@ async def transcribe(request: Request) -> dict:
 async def select(request: Request) -> dict:
     """Receive a word-level transcript + params, return Claude reel cut instructions.
 
-    Body JSON: { "transcript": {...}, "name": "Speaker Name", "num_reels": 10, "two_person": false }
+    Body JSON: { "transcript": {...}, "name": "Speaker Name", "num_reels": 10, "two_person": false, "good_takes": false }
 
     two_person (optional): the documentary features two people, so reels use both
     of them, balanced, instead of only whoever talks the most.
+
+    good_takes (optional): "New viral reels" — raw footage with retakes. Only the
+    best take of each line is used. Leaving it out keeps the regular reels exactly
+    as before, so older plugin builds are unaffected.
     """
     payload = await request.json()
     transcript = payload.get("transcript")
@@ -318,6 +324,7 @@ async def select(request: Request) -> dict:
     except (TypeError, ValueError):
         num_reels = 10
     two_person = payload.get("two_person") is True
+    good_takes = payload.get("good_takes") is True
 
     job_id = uuid.uuid4().hex[:12]
     _create(
@@ -336,6 +343,7 @@ async def select(request: Request) -> dict:
         name=name,
         num_reels=num_reels,
         two_person=two_person,
+        good_takes=good_takes,
         cleaned_words=None,
         # Counts restarts that auto-resumed this job (see _bootstrap_jobs). Caps
         # a poison-pill transcript from re-billing the Claude call forever across
@@ -345,7 +353,7 @@ async def select(request: Request) -> dict:
     threading.Thread(
         target=_run_selection,
         args=(job_id, transcript, name, num_reels),
-        kwargs={"two_person": two_person},
+        kwargs={"two_person": two_person, "good_takes": good_takes},
         daemon=True,
     ).start()
     return {"job_id": job_id}
@@ -414,7 +422,11 @@ def _bootstrap_jobs() -> None:
                 threading.Thread(
                     target=_run_selection,
                     args=(job_id, transcript, data.get("name") or "", data.get("num_reels") or 10),
-                    kwargs={"cleaned_words": data.get("cleaned_words"), "two_person": data.get("two_person") is True},
+                    kwargs={
+                        "cleaned_words": data.get("cleaned_words"),
+                        "two_person": data.get("two_person") is True,
+                        "good_takes": data.get("good_takes") is True,
+                    },
                     daemon=True,
                 ).start()
 

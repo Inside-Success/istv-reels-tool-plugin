@@ -299,6 +299,18 @@ often produces valid JSON on a same-prompt retry.
 
 ---
 
+### 4d. Good takes ("New viral reels")
+
+When a request carries `good_takes: true` (the panel's **New viral reels**
+button, or `--good-takes` on the CLI), `GOOD_TAKES_ADDENDUM` is appended after
+the prompt above (and after the V2 addendum). It tells Claude the footage is raw
+with retakes: group repeated attempts at a line, keep the cleanest (the later
+one on a tie), never pick abandoned takes, restarts or crew talk, and list every
+id the reel needs because nothing is added downstream. In `cutter.py`,
+`build_reel_cut_sheet(..., good_takes=True)` skips the head extension, gap
+bridges, tail extension and word-level continuation, since the segments next
+to a good take are usually the bad takes.
+
 ## 5. Cut-boundary math (`src/cutter.py`)
 
 Claude only returns **segment ids**. This module is what turns those ids into

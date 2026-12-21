@@ -152,6 +152,11 @@ def main() -> None:
         default="",
         help="Job folder with analysis.json (for --export-only; default: generated_data/<prefix>_updated_v2_test2)",
     )
+    parser.add_argument(
+        "--good-takes",
+        action="store_true",
+        help="New viral reels: raw footage with retakes — keep only the best take of each line",
+    )
     args = parser.parse_args()
 
     video: Path | None = None
@@ -269,6 +274,7 @@ def main() -> None:
         progress_cb=lambda m: print(f"  {m}", flush=True),
         num_reels=args.num_reels,
         story_mode=False,
+        good_takes=args.good_takes,
     )
 
     bundle = OUTPUT_ROOT / job_id

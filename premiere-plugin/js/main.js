@@ -379,6 +379,7 @@ const els = {
   everyTrack: $("everyTrack"),
   forceTranscribe: $("forceTranscribe"),
   generateBtn: $("generateBtn"),
+  viralBtn: $("viralBtn"),
   transcriptModal: $("transcriptModal"),
   transcriptBody: $("transcriptBody"),
   pipeline: $("pipeline"),
@@ -650,7 +651,10 @@ async function init() {
   if (els.transcriptMode) els.transcriptMode.addEventListener("change", applyTranscriptMode);
   if (els.transcriptFileBtn) els.transcriptFileBtn.addEventListener("click", () => els.transcriptFileInput.click());
   if (els.transcriptFileInput) els.transcriptFileInput.addEventListener("change", loadTranscriptFile);
-  els.generateBtn.addEventListener("click", generate);
+  els.generateBtn.addEventListener("click", () => generate());
+  // "New viral reels": the same run, but for raw footage with retakes — only the
+  // best take of each line is used. The regular button is unchanged.
+  if (els.viralBtn) els.viralBtn.addEventListener("click", () => generate({ goodTakes: true }));
   els.buildAllBtn.addEventListener("click", () => buildReels(state.reels));
   els.regenerateBtn.addEventListener("click", () => goToStep(1));
   if (els.sourceDetailToggle) {
@@ -799,12 +803,18 @@ function showSequencePickers(show) {
   if (els.audioTrackField) els.audioTrackField.classList.toggle("hidden", !show);
 }
 
+/** Both generate buttons ("Generate the reels" and "New viral reels") share one state. */
+function setGenerateDisabled(disabled) {
+  els.generateBtn.disabled = disabled;
+  if (els.viralBtn) els.viralBtn.disabled = disabled;
+}
+
 /** Generate needs a source and something to transcribe, or a transcript file. */
 function updateGenerateEnabled() {
   let ready = !!state.source;
   if (ready && transcriptFromFile()) ready = !!state.importedTranscript;
   else if (ready && sourceIsSequence()) ready = !!(state.source.plan && !state.source.plan.error);
-  els.generateBtn.disabled = !ready;
+  setGenerateDisabled(!ready);
 }
 
 /**
@@ -815,7 +825,7 @@ function updateGenerateEnabled() {
 async function detectSource() {
   state.trueFps = null; // a new/different source may have a different real fps — never reuse a stale one
   els.sourceLine.textContent = "Reading the project's sequences…";
-  els.generateBtn.disabled = true;
+  setGenerateDisabled(true);
   const res = await hostCall("listSequences");
   const all = res.ok && res.data && Array.isArray(res.data.sequences) ? res.data.sequences : [];
   if (!all.length) {
@@ -847,7 +857,7 @@ async function detectSource() {
 async function loadSequence(sequenceId) {
   state.trueFps = null;
   els.sourceLine.textContent = "Reading the sequence…";
-  els.generateBtn.disabled = true;
+  setGenerateDisabled(true);
   const res = await hostCall("getSequenceLayout", { sequenceId });
   if (!res.ok) {
     state.source = null;
@@ -983,7 +993,7 @@ async function detectSingleClipSource() {
   if (!res.ok) {
     state.source = null;
     els.sourceLine.textContent = res.error;
-    els.generateBtn.disabled = true;
+    setGenerateDisabled(true);
     return;
   }
   els.sourceLine.textContent = "Probing " + res.data.name + "…";
@@ -1054,9 +1064,10 @@ function showTranscriptButton(show) {
 }
 
 // ── generate: audio → transcribe → select ──────────────────────────────────────
-async function generate() {
+// goodTakes: "New viral reels" — raw footage with retakes, keep only the best take of each line.
+async function generate({ goodTakes = false } = {}) {
   if (!state.source) return;
-  els.generateBtn.disabled = true;
+  setGenerateDisabled(true);
   maxUnlockedStep = Math.max(maxUnlockedStep, 2);
   goToStep(2);
   STEPS.forEach((s) => stepState(s.key, ""));
@@ -1139,14 +1150,17 @@ async function generate() {
 
     // 3) Claude reel selection.
     stepState("select", "active");
-    pipeMsg("Selecting reels…");
+    pipeMsg(goodTakes ? "Selecting viral reels from the good takes…" : "Selecting reels…");
     const name = els.speaker.value.trim();
     const num = Math.max(1, Math.min(20, parseInt(els.numReels.value, 10) || 10));
     const analysis = await backend.selectReels(transcript, name, num, {
       onStatus: (s) => pipeMsg(s.message || "Selecting…"),
       twoPerson: Boolean(els.twoPerson && els.twoPerson.checked),
+      goodTakes,
     });
     stepState("select", "done");
+    // A backend that predates "New viral reels" ignores the flag and returns regular reels.
+    const viralNotApplied = goodTakes && !(analysis && analysis.good_takes);
 
     state.analysis = analysis;
     state.reels = normalizeReels(analysis);
@@ -1155,7 +1169,11 @@ async function generate() {
     maxUnlockedStep = 3;
     goToStep(3);
     pipeMsg(`${state.reels.length} reels selected. Review, then build in Premiere.`);
-    toast("Reels ready. Click Build the Reels.", "ok");
+    if (viralNotApplied) {
+      toast("The backend has not been updated for New viral reels yet, so these are regular reels.", "warn");
+    } else {
+      toast(goodTakes ? "Viral reels ready (good takes only). Click Build the Reels." : "Reels ready. Click Build the Reels.", "ok");
+    }
   } catch (e) {
     const active = els.steps.querySelector(".active");
     if (active) active.classList.replace("active", "err");
@@ -1170,7 +1188,7 @@ async function generate() {
       toast("Failed: " + e.message, "err");
     }
   } finally {
-    els.generateBtn.disabled = false;
+    setGenerateDisabled(false);
   }
 }
 

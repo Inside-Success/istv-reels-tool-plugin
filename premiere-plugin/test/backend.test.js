@@ -31,6 +31,17 @@ test("the select body asks for both people when Two-person documentary is ticked
   });
 });
 
+test("the select body asks for good takes only from the New viral reels button", () => {
+  const transcript = { words: [{ word: "hi", start: 0, end: 0.2 }] };
+  assert.deepEqual(backend.buildSelectBody(transcript, "Jane Doe", 10, { goodTakes: true }), {
+    transcript,
+    name: "Jane Doe",
+    num_reels: 10,
+    good_takes: true,
+  });
+  assert.deepEqual(backend.buildSelectBody(transcript, "Jane Doe", 10, { goodTakes: false }), { transcript, name: "Jane Doe", num_reels: 10 });
+});
+
 test("selectReels rejects an empty transcript before making a request", async () => {
   await assert.rejects(
     backend.selectReels({ words: [] }, "", 10),

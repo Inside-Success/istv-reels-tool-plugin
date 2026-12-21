@@ -221,6 +221,25 @@ V2_PROMPT_ADDENDUM = """
 - ON-TOPIC ONLY: drop any aside, tangent, or self-referential line (e.g. "in my videos and my contents") that does not serve THIS reel's single idea.
 - TIGHT: every included segment must earn its place; if removing it doesn't hurt the arc, remove it."""
 
+# "New viral reels": raw shoot footage where the speaker does several takes of a
+# line. Added on top of the normal prompt (never replacing it) only when a request
+# asks for good_takes, so the regular reels and the two-person rewrite are unchanged.
+GOOD_TAKES_ADDENDUM = """
+
+# GOOD TAKES ONLY (hard rule — this footage is RAW, with retakes)
+This transcript is raw shoot footage, not a finished edit. The speaker often says the same line several times, stumbles, restarts, or talks to the crew between takes. Every segment you select must come from a GOOD TAKE. This rule overrides any rule above that would pull in a neighbouring segment for context.
+
+1. GROUP THE TAKES: segments that say essentially the same line (same key words, same order, close together in time) are attempts at ONE line. Treat each group as one line.
+2. PICK ONE TAKE PER LINE — the cleanest: a complete sentence from first word to last, no stumble, no restart mid-sentence, no pile-up of "um/uh". If two takes are equally clean, pick the LATER one (speakers improve with each take). Never put two takes of the same line in one reel, or reuse a line across reels.
+3. NEVER SELECT:
+- a take that is abandoned or cut off before the sentence ends
+- a segment where the speaker comments on the take: "let me do that again", "sorry", "one more time", "wait", "cut", "from the top", "can I start over", "was that okay", "how was that"
+- crew or director talk, counting in, "rolling", "action", laughing breaks, mic or camera checks
+- a segment with a restart inside it ("I started — I started the company...") when a cleaner take of that line exists
+4. STITCH ACROSS TAKES: a reel may jump from the best take of line A to the best take of line B even when they are far apart. List only the good-take ids, in the order the lines should be heard. If those ids do not rise in order, set "order_mode": "hook_pull". Nothing is added around your picks downstream, so every id the reel needs must be in your list.
+5. NO BAD FILLER: if a line has no clean take, build the reel without it. If the reel no longer makes sense without it, drop that reel. Never fill a gap with a bad take.
+6. FINAL LISTEN: before finalizing each reel, read its segments in order. It must sound like one clean, continuous delivery — no repeated phrase, no restart, no off-camera remark."""
+
 
 def _profile_is_v2() -> bool:
     return str(os.getenv("REEL_PROFILE", "")).strip().lower() in ("v2", "2", "updated_v2")
@@ -275,6 +294,7 @@ def analyze_with_claude(
     num_reels: int = DEFAULT_NUM_REELS,
     story_mode: bool = False,
     two_person: bool = False,
+    good_takes: bool = False,
 ) -> dict:
     """
     Claude reel selection from segmented transcript + optional brand story.
@@ -282,6 +302,9 @@ def analyze_with_claude(
 
     two_person: the documentary features two people (a couple, two partners). Both
     are kept as subjects and the set is balanced between them; see src/two_person.py.
+
+    good_takes: raw footage with retakes ("New viral reels"). Claude keeps only the
+    best take of each line, and the cutter adds nothing around the picks.
     """
     if num_reels not in VALID_NUM_REELS:
         num_reels = DEFAULT_NUM_REELS
@@ -306,6 +329,8 @@ def analyze_with_claude(
         _log(progress_cb, f"Main speaker identified as Speaker {main_speaker_id}")
     mode_label = "ON (4-5 part series)" if story_mode else "OFF (all standalone)"
     _log(progress_cb, f"Story mode {mode_label}")
+    if good_takes:
+        _log(progress_cb, "Good takes only: keeping the best take of each line from raw footage")
     _log(progress_cb, f"Selecting {num_reels} reels...")
 
     def _select(extra_note: str = "", label: str = "Reel selection") -> dict:
@@ -319,6 +344,7 @@ def analyze_with_claude(
                 segmented_text=segmented_text + extra_note,
                 main_speaker_id=main_speaker_id,
                 subject_speakers=subjects if len(subjects) == 2 else None,
+                good_takes=good_takes,
             ),
             progress_cb=progress_cb,
             label=label,
@@ -375,7 +401,10 @@ def analyze_with_claude(
         story_mode=story_mode,
         main_speaker_id=main_speaker_id,
         allowed_speakers=set(subjects) if two_person else None,
+        good_takes=good_takes,
     )
+    if good_takes:
+        analysis["good_takes"] = True
 
     if two_person:
         analysis["two_person"] = True
@@ -405,6 +434,7 @@ def select_reels(
     api_key: str | None = None,
     main_speaker_id: int = 0,
     subject_speakers: list[int] | None = None,
+    good_takes: bool = False,
 ) -> dict:
     """Call Claude with the marketing-package analyzer prompt.
 
@@ -439,6 +469,8 @@ def select_reels(
     )
     if _profile_is_v2():
         system += V2_PROMPT_ADDENDUM
+    if good_takes:
+        system += GOOD_TAKES_ADDENDUM
 
     with client.messages.stream(
         model=model,
@@ -918,6 +950,7 @@ def _normalize_cut_sheets(
     story_mode: bool = False,
     main_speaker_id: int = 0,
     allowed_speakers: set[int] | None = None,
+    good_takes: bool = False,
 ) -> None:
     """Build word-accurate cut sheets from v2 sentence segment picks.
 
@@ -956,6 +989,7 @@ def _normalize_cut_sheets(
             video_duration=tmax,
             protect_ends=protect_ends,
             max_len=max_dur,
+            good_takes=good_takes,
         )
 
         if not sheet:
