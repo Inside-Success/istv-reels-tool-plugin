@@ -78,8 +78,8 @@
           <input id="speaker" type="text" placeholder="e.g. Caylene Salii" title="Corrects the spelling of the speaker's name in the captions" />
         </label>
         <label class="field">
-          <span>How many reels</span>
-          <input id="numReels" type="number" min="1" max="30" value="10" title="How many reels to generate from the interview (up to 20; up to 30 for viral reels)" />
+          <span>How many reels (Generate the reels only)</span>
+          <input id="numReels" type="number" min="1" max="20" value="10" title="How many reels to generate from the interview. Viral reels ignores this: it makes one reel for every question answered." />
         </label>
         <label class="check" title="Tick for a documentary with two people on camera, such as a couple or two business partners. Reels then use both of them, balanced, instead of only whoever talks the most. Leave unticked for a one-person interview.">
           <input id="twoPerson" type="checkbox" />
@@ -91,7 +91,7 @@
         </label>
 
         <button id="generateBtn" class="btn primary block big" disabled title="Extract audio, transcribe it, then pick the best moments">Generate the reels</button>
-        <button id="viralBtn" class="btn block big" disabled title="For a Viral Reels Shoot (the rapid-fire Q&amp;A with retakes), not the feature documentary. The questions are detected from the transcript, and each one becomes one reel from its best take, as long as the answer runs. Switches between Cam A and Cam B when both are on their own synced video tracks. How many reels sets the most it makes (up to 30).">New viral reels</button>
+        <button id="viralBtn" class="btn block big" disabled title="For a Viral Reels Shoot (the rapid-fire Q&amp;A with retakes), not the feature documentary. The questions are detected from the transcript, and each one becomes one reel from its best take, as long as the answer runs. Switches between Cam A and Cam B when both are on their own synced video tracks. Makes a reel for every question answered, however many there are.">New viral reels</button>
 
         <button id="sourceDetailToggle" class="btn ghost tiny block" title="Re-detect source, re-transcribe, view transcript, or build a smooth-playback proxy">Show more</button>
         <div id="sourceDetail" class="step1-extra hidden">

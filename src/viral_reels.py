@@ -91,8 +91,28 @@ def normalize_questions(raw) -> list[dict]:
             "question": str(row.get("question") or "").strip(),
             "label": str(row.get("label") or "").strip(),
             "takes": takes,
+            "skip_reason": str(row.get("skip_reason") or "").strip(),
         })
     return out
+
+
+def unanswered(questions: list[dict], reels: list[dict]) -> list[dict]:
+    """Questions that came back with neither a reel nor a reason for having none."""
+    have = {r.get("question_id") for r in reels}
+    return [q for q in questions if q["id"] not in have and not q["skip_reason"]]
+
+
+def missing_note(questions: list[dict], missing: list[dict]) -> str:
+    """Added to the transcript to get the reels a first answer left out."""
+    ids = {q["id"] for q in missing}
+    listed = [
+        f'id={q["id"]} "{q["question"]}" takes: ' + (", ".join(f"[{a}]-[{b}]" for a, b in q["takes"]) or "unknown")
+        for q in questions if q["id"] in ids
+    ]
+    return (
+        "\n\nSTEP 1 IS ALREADY DONE for this transcript. These questions still need a reel:\n" + "\n".join(listed)
+        + "\nReturn ONLY these questions, with the same ids, and one reel for each. Give a skip_reason only where no take has a usable answer."
+    )
 
 
 def one_reel_per_question(reels: list[dict]) -> list[dict]:

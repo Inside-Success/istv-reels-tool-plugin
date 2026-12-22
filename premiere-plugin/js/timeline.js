@@ -512,6 +512,11 @@ function cameraLetter(track) {
  * the files or tracks are named that way, otherwise the lower track.
  */
 function cameraTracks(layout) {
+  return allCameraTracks(layout).slice(0, 2);
+}
+
+/** Every camera track, best first. A third camera is never used, but has to be known to be left out. */
+function allCameraTracks(layout) {
   const found = layout.videoTracks
     .map((t) => ({ index: t.index, covered: coveredSeconds(usableClips(t)), letter: cameraLetter(t) }))
     .filter((t) => t.covered > 0);
@@ -519,7 +524,7 @@ function cameraTracks(layout) {
   const cams = found.filter((t) => t.covered >= most * CAM_MIN_SHARE);
   if (cams.length < 2) return [];
   cams.sort((a, b) => (a.letter || "~").localeCompare(b.letter || "~") || a.index - b.index);
-  return cams.slice(0, 2).map((t) => t.index);
+  return cams.map((t) => t.index);
 }
 
 function trackCovers(track, a, b) {
@@ -606,8 +611,9 @@ function multicamPieces(segments, plan, cams, layout, { audioTrackIndex, wholeEd
   const onFrame = (p) => (p.atSec > 0.002 && exactFps(fps) ? { ...p, atSec: ms(toFrame(p.atSec, fps)) } : p);
   const base = everyTrackPieces(segments, layout);
   const top = Math.max(cams[0], cams[1]);
+  const everyCam = allCameraTracks(layout);
   const camFiles = {};
-  cams.forEach((i) => usableClips(trackByIndex(layout.videoTracks, i)).forEach((c) => (camFiles[normPath(c.mediaPath)] = true)));
+  everyCam.forEach((i) => usableClips(trackByIndex(layout.videoTracks, i)).forEach((c) => (camFiles[normPath(c.mediaPath)] = true)));
   const voice = trackByIndex(layout.audioTracks, audioTrackIndex);
   const voiceFiles = {};
   usableClips(voice).forEach((c) => (voiceFiles[normPath(c.mediaPath)] = true));
@@ -623,7 +629,7 @@ function multicamPieces(segments, plan, cams, layout, { audioTrackIndex, wholeEd
   });
   return {
     video: base.video
-      .filter((p) => p.track !== top && (cams.indexOf(p.track) !== -1 || wholeEdit))
+      .filter((p) => p.track !== top && (cams.indexOf(p.track) !== -1 || (wholeEdit && everyCam.indexOf(p.track) === -1)))
       .concat(shown)
       .map(onFrame)
       .sort((a, b) => a.track - b.track || a.atSec - b.atSec),

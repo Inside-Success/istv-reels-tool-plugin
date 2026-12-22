@@ -278,3 +278,14 @@ test("every viral cut sits on a whole frame, at any frame rate, with no gap or o
     });
   });
 });
+
+test("a third camera is left out, so it can never cover the two that switch", () => {
+  const three = timeline.normalizeLayout({
+    videoTracks: ["A", "B", "C"].map((l, i) => ({ index: i, clips: [clip(`/m/CAM_${l}.MP4`, 0, 1200, 0, { index: 0 })] })),
+    audioTracks: [{ index: 0, clips: [clip("/m/mix.wav", 0, 1200, 0, { index: 0 })] }, { index: 1, clips: [clip("/m/CAM_C.MP4", 0, 1200, 0, { index: 0 })] }],
+  });
+  assert.deepEqual(timeline.cameraTracks(three), [0, 1]);
+  const spans = [{ startSec: 100, endSec: 130 }];
+  const out = timeline.multicamPieces(spans, timeline.cameraPlan(spans, TALK, [0, 1], three), [0, 1], three, { audioTrackIndex: 0, wholeEdit: true });
+  assert.ok(!out.video.some((p) => p.track === 2) && !out.audio.some((p) => p.track === 1));
+});

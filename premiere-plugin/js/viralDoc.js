@@ -128,7 +128,7 @@ function questionDoc({ client, reels, unused = [] }) {
     table(reels.map((r) => [
       r.label, r.question || "Not detected", r.textHook || "", clock(r.durationSec), clock(r.startSec), (r.notes || []).join(" "),
     ])) +
-    (unused.length ? para("", { after: 80 }) + para("Questions asked with no reel", { bold: true, size: 24 }) + unused.map((q) => para(q)).join("") : "");
+    (unused.length ? para("", { after: 80 }) + para("Questions with no reel, and why", { bold: true, size: 24 }) + unused.map((q) => para(q)).join("") : "");
   return zip([
     ["[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'],
     ["_rels/.rels", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'],

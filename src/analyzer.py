@@ -237,8 +237,6 @@ _ONE_SPEAKER_SECTION = ANALYZER_PROMPT[
     ANALYZER_PROMPT.index("# ONE SPEAKER ONLY (hard rule)\n"):ANALYZER_PROMPT.index("\n\n# Who these reels are for")
 ]
 
-VIRAL_MAX_REELS = 30
-
 VIRAL_REELS_PROMPT = """You are the short-form editor for ISTV's Viral Reels. You cut finished, post-ready reels from a client's Viral Reels Shoot. You think like a short-form editor whose reels have to hold strangers, not like a documentary editor.
 
 # The shoot
@@ -268,9 +266,10 @@ You are NOT given the question list. Detect it from the transcript and return it
 - Talk that answers no question is NOT an answer and never becomes a reel: chat before the first question or after the last, set-up, complaints about the questions, private or medical details told to the crew, anything said "off camera" or followed by "don't put that on the film".
 
 # STEP 2: one question = one reel
-- Each question with a good answer becomes ONE reel with ONE clear idea a stranger understands. Set "question_id" to its id. Two reels never share a question_id.
-- Make up to {{NUM_REELS}} reels. If there are fewer strong answers, return fewer; never pad with weak, rambling or half-finished answers.
-- No two reels may make the same point. If two questions got the same answer, keep the stronger one.
+- EVERY question the client answered becomes exactly ONE reel. The number of reels comes from the footage and nothing else: 12 answered questions means 12 reels, 35 means 35, 60 means 60. Do not stop early, do not keep only the best ones, and do not merge questions.
+- Set "question_id" to the question's id. Two reels never share a question_id.
+- The only reason to make no reel for a question is that no take has a usable answer: the client never answered it, refused it, every take breaks off, or the client asked for it not to be used. Then put the reason in that question's "skip_reason", in a few plain words. A plain, short or similar-sounding answer is NOT a reason: make the reel and let its score show it is weaker.
+- Before you finish, go down your "questions" list one by one: each has either a reel or a skip_reason.
 - STAY INSIDE THE QUESTION (hard rule): every segment of a reel comes from the takes of its own question. Never join a line from another question, however well it seems to fit.
 
 # STEP 3: choose the take and keep it whole
@@ -318,7 +317,7 @@ Return exactly ONE handle. Use istv-operationceo ONLY for a military/armed-force
     "istv_collaboration": "istv-..."
   },
   "questions": [
-    {"id": 1, "question": "", "label": "", "takes": [{"first_segment_id": 0, "last_segment_id": 0}]}
+    {"id": 1, "question": "", "label": "", "takes": [{"first_segment_id": 0, "last_segment_id": 0}], "skip_reason": ""}
   ],
   "reels": [
     {
@@ -407,9 +406,8 @@ def analyze_with_claude(
     from its best take) instead of the documentary prompt, and src/viral_reels.py
     instead of the documentary cutter.
     """
-    if viral_reels:
-        num_reels = max(1, min(VIRAL_MAX_REELS, int(num_reels or DEFAULT_NUM_REELS)))
-    elif num_reels not in VALID_NUM_REELS:
+    # Viral reels ignore num_reels: there is one reel for each question answered.
+    if num_reels not in VALID_NUM_REELS:
         num_reels = DEFAULT_NUM_REELS
 
     client = Anthropic(api_key=api_key)
@@ -434,7 +432,7 @@ def analyze_with_claude(
     _log(progress_cb, f"Story mode {mode_label}")
     if viral_reels:
         _log(progress_cb, "Viral reels: finding the questions, then one reel per question from its best take")
-    _log(progress_cb, f"Selecting {num_reels} reels...")
+    _log(progress_cb, "Selecting one reel per question..." if viral_reels else f"Selecting {num_reels} reels...")
 
     def _select(extra_note: str = "", label: str = "Reel selection") -> dict:
         return _call_with_retries(
@@ -463,10 +461,23 @@ def analyze_with_claude(
         out.sort(key=lambda r: int(r.get("rank") or r.get("id") or 999))
         for idx, reel in enumerate(out, start=1):
             reel["id"] = int(reel.get("rank") or idx)
-        return out[:num_reels]
+        return out if viral_reels else out[:num_reels]
 
     selection = _select()
     reels = _reels_of(selection)
+    questions: list[dict] = []
+    if viral_reels:
+        questions = viral.normalize_questions(selection.get("questions"))
+        missing = viral.unanswered(questions, reels)
+        if missing:
+            _log(progress_cb, f"Viral reels: {len(missing)} of {len(questions)} questions came back with no reel and no reason, asking for those...")
+            more = _select(viral.missing_note(questions, missing), "Reel selection (missing questions)")
+            wanted = {q["id"] for q in missing}
+            reels += [r for r in _reels_of(more) if r.get("question_id") in wanted]
+            reasons = {q["id"]: q["skip_reason"] for q in viral.normalize_questions(more.get("questions"))}
+            for q in missing:
+                q["skip_reason"] = reasons.get(q["id"], "")
+            reels.sort(key=lambda r: -_float_safe(r.get("score")))
 
     seg_by_id = {int(s["id"]): s for s in segments if s.get("id") is not None}
     if len(subjects) == 2:
@@ -502,7 +513,6 @@ def analyze_with_claude(
         "sentence_segments": segments,
     }
     if viral_reels:
-        questions = viral.normalize_questions(selection.get("questions"))
         analysis["viral_reels"] = True
         analysis["questions"] = questions
         _log(progress_cb, f"Viral reels: {len(questions)} questions found in the transcript")
@@ -514,6 +524,7 @@ def analyze_with_claude(
                 duration=float(transcript.get("duration") or 0),
             )
         ]
+        _log(progress_cb, f"Viral reels: {len(analysis['reels'])} reels from {len(questions)} questions")
         # Renumber: a reel's number is its ID in the label and the question document.
         for idx, reel in enumerate(analysis["reels"], start=1):
             reel["id"] = reel["rank"] = idx
@@ -563,9 +574,8 @@ def select_reels(
     subject_speakers: the two speaker ids of a two-person documentary. When given,
     the one-speaker rule is swapped for the two-people rules (src/two_person.py).
     """
-    if viral_reels:
-        num_reels = max(1, min(VIRAL_MAX_REELS, int(num_reels or DEFAULT_NUM_REELS)))
-    elif num_reels not in VALID_NUM_REELS:
+    # Viral reels ignore num_reels: there is one reel for each question answered.
+    if num_reels not in VALID_NUM_REELS:
         num_reels = DEFAULT_NUM_REELS
 
     if client is None:
@@ -596,8 +606,8 @@ def select_reels(
 
     with client.messages.stream(
         model=model,
-        # A Viral Reels Shoot can yield many more reels than a documentary set.
-        max_tokens=32000 if viral_reels else 12000,
+        # One reel per question: a full 60-question shoot is about 30,000 tokens of JSON.
+        max_tokens=64000 if viral_reels else 12000,
         system=system,
         messages=[{"role": "user", "content": segmented_text}],
     ) as stream:

@@ -349,6 +349,10 @@ test("Viral reels sends viral_reels; the regular button does not", async () => {
   assert.equal(panel.el("viralBtn").disabled, false);
 
   await panel.el("viralBtn").listeners.click();
+  assert.equal(panel.selectCalls.length, 0, "no name: stops before spending anything");
+  assert.match(panel.el("toast").textContent, /Speaker name/);
+  panel.el("speaker").value = "Don Legun";
+  await panel.el("viralBtn").listeners.click();
   await settle();
   await panel.el("generateBtn").listeners.click();
   await settle();
@@ -364,6 +368,7 @@ test("Viral reels warns when the backend has not been updated for it", async () 
   panel.el("transcriptMode").value = "file";
   panel.el("transcriptMode").listeners.change();
   panel.el("transcriptFileInput").listeners.change({ target: { files: [{ path: file }], value: "x" } });
+  panel.el("speaker").value = "Don Legun";
   await panel.el("viralBtn").listeners.click();
   await settle();
   assert.match(panel.el("toast").textContent, /backend has not been updated for Viral reels/);
@@ -373,7 +378,7 @@ test("viral reels: labelled, in playback order, switching cameras, with the ques
   // Two takes: the hook comes from later in the recording (10s), the rest from earlier (12s).
   const viral = {
     viral_reels: true,
-    questions: [{ id: 1, question: "Who checks on him?" }, { id: 2, question: "What makes you laugh?" }],
+    questions: [{ id: 1, question: "Who checks on him?" }, { id: 2, question: "What makes you laugh?", skip_reason: "He did not answer" }],
     reels: [{
       id: 1, rank: 1, title: "t", question_id: 1, question: "Who checks on him?", question_label: "Who checks on him", hashtags: [],
       review_notes: ["Add 988."],
@@ -406,7 +411,7 @@ test("viral reels: labelled, in playback order, switching cameras, with the ques
     Object.assign(fs, real);
   }
   const doc = saved["Don Legun - Viral Reels Questions.docx"].toString("utf8");
-  ["VRL-01-Don Legun-Who checks on him", "Who checks on him?", "What makes you laugh?", "Add 988."].forEach((t) => assert.ok(doc.includes(t), t));
+  ["VRL-01-Don Legun-Who checks on him", "Who checks on him?", "What makes you laugh?: He did not answer", "Add 988."].forEach((t) => assert.ok(doc.includes(t), t));
 
   panel.host.log.length = 0;
   await panel.el("buildAllBtn").listeners.click();

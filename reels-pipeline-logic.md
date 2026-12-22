@@ -306,7 +306,9 @@ on the CLI). It is for a Viral Reels Shoot: a rapid-fire Q&A with retakes.
 
 1. **Questions.** Claude reads the whole transcript and returns `questions`: each
    question asked, a short label, and the segment range of every take.
-2. **One reel per question**, from its best take, kept whole. There is no target
+2. **One reel for every answered question**, from its best take, kept whole. `num_reels`
+   is ignored; a question with no reel must carry a `skip_reason`, and any that has
+   neither is asked for once more (`unanswered()`). There is no target
    length. `one_reel_per_question()` enforces the first part.
 3. **Cuts** come from `cut_reel()`, not `cutter.py`. It drops picks from another
    question, removes the exact words listed in `trims`, strips filler openings and a

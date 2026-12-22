@@ -85,13 +85,14 @@ class Prompt(unittest.TestCase):
         self.assertIn("There is no target length", system)
         self.assertNotIn("sweet spot", system)
         self.assertIn("# ONE SPEAKER ONLY (hard rule)", system)
-        self.assertIn("Make up to 25 reels", system, "the viral count is not forced to 3/5/10/12")
+        self.assertIn("EVERY question the client answered becomes exactly ONE reel", system)
+        self.assertNotIn("Make up to", system)
         self.assertNotIn("BRAND STORY REELS", system)
         self.assertNotIn("cover the WHOLE documentary", system)
         self.assertNotIn("{{", system)
 
-    def test_viral_reels_count_is_capped(self):
-        self.assertIn(f"Make up to {analyzer.VIRAL_MAX_REELS} reels", self._system(viral_reels=True, num_reels=500))
+    def test_viral_prompt_does_not_depend_on_a_count(self):
+        self.assertEqual(self._system(viral_reels=True, num_reels=3), self._system(viral_reels=True, num_reels=500))
 
     def test_regular_reels_keep_the_documentary_prompt(self):
         system = self._system()
@@ -153,6 +154,46 @@ class AnalyzeEndToEnd(unittest.TestCase):
         self.assertIn("Viral Reels Shoot", fake.calls[0]["system"])
         self.assertTrue(analysis["viral_reels"])
         self.assertEqual(analysis["reels"][0]["segment_ids"], [3, 4, 6])
+
+    def _shoot(self, answers, count):
+        words, _ = _talk(*[(0, " ".join(hashlib.md5(f"{n}-{k}".encode()).hexdigest()[:6] for k in range(8)) + ".", 2.0) for n in range(count)])
+        fake = _FakeClient(answers)
+        originals = (analyzer.Anthropic, analyzer._extract_brand_story)
+        analyzer.Anthropic = lambda api_key=None: fake
+        analyzer._extract_brand_story = lambda *a, **k: {}
+        try:
+            return analyzer.analyze_with_claude({"words": words, "duration": 900.0}, "m", "key", num_reels=10, viral_reels=True), fake
+        finally:
+            analyzer.Anthropic, analyzer._extract_brand_story = originals
+
+    @staticmethod
+    def _q(n, **extra):
+        return {"id": n, "question": f"Q{n}", "takes": [{"first_segment_id": n, "last_segment_id": n}], **extra}
+
+    @staticmethod
+    def _r(n):
+        return {"rank": n + 1, "score": 90 - n, "question_id": n, "segment_ids": [n], "title": "t"}
+
+    def test_every_answered_question_gets_a_reel_however_many(self):
+        for count in (12, 35, 60):
+            answer = json.dumps({"questions": [self._q(n) for n in range(count)], "reels": [self._r(n) for n in range(count)]})
+            analysis, fake = self._shoot([answer], count)
+            self.assertEqual(len(analysis["reels"]), count)
+            self.assertEqual([r["id"] for r in analysis["reels"]], list(range(1, count + 1)))
+            self.assertEqual(len(fake.calls), 1)
+
+    def test_a_question_left_out_without_a_reason_is_asked_for_again(self):
+        first = json.dumps({
+            "questions": [self._q(0), self._q(1), self._q(2, skip_reason="He refused to answer"), self._q(3)],
+            "reels": [self._r(0)],
+        })
+        second = json.dumps({"questions": [self._q(1), self._q(3, skip_reason="Every take breaks off")], "reels": [self._r(1), self._r(0)]})
+        analysis, fake = self._shoot([first, second], 4)
+        self.assertEqual(sorted(r["question_id"] for r in analysis["reels"]), [0, 1])
+        note = fake.calls[1]["messages"][0]["content"]
+        self.assertIn('id=1 "Q1"', note)
+        self.assertNotIn('id=2 "Q2"', note)
+        self.assertEqual([q["skip_reason"] for q in analysis["questions"]], ["", "", "He refused to answer", "Every take breaks off"])
 
     def test_regular_run_is_unmarked(self):
         analysis, fake = self._run(self._answer([3, 4, 6]))

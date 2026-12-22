@@ -1068,6 +1068,12 @@ function showTranscriptButton(show) {
 // viralReels: "Viral reels" — a Viral Reels Shoot: questions detected from the transcript, one reel per question.
 async function generate({ viralReels = false } = {}) {
   if (!state.source) return;
+  if (viralReels && !els.speaker.value.trim()) {
+    // Asked for before anything is spent: the name goes into every reel's label.
+    toast("Type the client's name in Speaker name first. It goes into every viral reel's label.", "warn");
+    if (els.speaker.focus) els.speaker.focus();
+    return;
+  }
   setGenerateDisabled(true);
   maxUnlockedStep = Math.max(maxUnlockedStep, 2);
   goToStep(2);
@@ -1153,7 +1159,7 @@ async function generate({ viralReels = false } = {}) {
     stepState("select", "active");
     pipeMsg(viralReels ? "Finding the questions and choosing the best take of each…" : "Selecting reels…");
     const name = els.speaker.value.trim();
-    const num = Math.max(1, Math.min(viralReels ? 30 : 20, parseInt(els.numReels.value, 10) || 10));
+    const num = Math.max(1, Math.min(20, parseInt(els.numReels.value, 10) || 10));
     const analysis = await backend.selectReels(transcript, name, num, {
       onStatus: (s) => pipeMsg(s.message || "Selecting…"),
       twoPerson: Boolean(els.twoPerson && els.twoPerson.checked),
@@ -1298,6 +1304,8 @@ async function cameraRateNote() {
 /** Save the question document next to the footage. Returns the lines to add to the toast. */
 function viralSummary(analysis, client) {
   let text = "";
+  const asked = (analysis.questions || []).length;
+  if (asked) text += ` ${asked} questions found, ${state.reels.length} reels.`;
   try {
     const dir = path.join(path.dirname((state.source && state.source.path) || os.tmpdir()), "ISTV_Viral_Reels");
     fs.mkdirSync(dir, { recursive: true });
@@ -1312,7 +1320,8 @@ function viralSummary(analysis, client) {
         startSec: r.segments.length ? Math.min(...r.segments.map((s) => s.startSec)) : 0,
         notes: r.checks,
       })),
-      unused: (analysis.questions || []).filter((q) => used.indexOf(q.id) === -1).map((q) => q.question).filter(Boolean),
+      unused: (analysis.questions || []).filter((q) => used.indexOf(q.id) === -1).filter((q) => q.question)
+        .map((q) => `${q.question}: ${q.skip_reason || "no reel was returned, check the footage"}`),
     });
     const file = path.join(dir, `${viralDoc.clip(client, 40) || "Client"} - Viral Reels Questions.docx`);
     fs.writeFileSync(file, doc);
