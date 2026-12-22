@@ -118,7 +118,7 @@ function makeHost({ withBroll = false, withCamB = false } = {}) {
     qe: { project: { newSequence: (name) => project.createNewSequence(name), getActiveSequence: () => project.activeSequence } },
     ProjectItemType: { BIN: 2, CLIP: 1 },
     Time: function Time() { this.seconds = 0; this.ticks = "0"; },
-    ISTV_Captions: { apply: () => ({ mode: "karaoke", count: 0 }) },
+    ISTV_Captions: { apply: () => { log.push({ how: "captions" }); return { mode: "karaoke", count: 0 }; } },
     $: { writeln() {} },
     Folder: { temp: { fsName: SANDBOX } },
     File: function File() { this.open = () => true; this.write = () => {}; this.close = () => {}; },
@@ -279,7 +279,8 @@ test("the panel detects the sequence, takes an audio track and a transcript file
   //    files in their own time, with the recorder's matching audio under each.
   await panel.el("buildAllBtn").listeners.click();
   await settle();
-  assert.deepEqual(panel.host.log, [
+  assert.ok(panel.host.log.some((e) => e.how === "captions"), "regular reels keep their subtitles");
+  assert.deepEqual(panel.host.log.filter((e) => e.how !== "captions"), [
     { track: "V1", how: "insert", file: "/m/camA_01.mov", at: 0, in: 1804.9, out: 1810 },
     { track: "A3", how: "overwrite", file: "/m/recorder.wav", at: 0, in: 1837.4, out: 1842.5 },
     { track: "V1", how: "insert", file: "/m/camA_02.mov", at: 5.1, in: 0, out: 5.2 },
@@ -411,6 +412,8 @@ test("viral reels: labelled, in playback order, switching cameras, with the ques
   await panel.el("buildAllBtn").listeners.click();
   await settle();
   assert.equal(panel.host.project.activeSequence.name, "VRL-01-Don Legun-Who checks on him");
+  assert.ok(!panel.host.log.some((e) => e.how === "captions"), "no subtitles on viral reels");
+  assert.match(panel.el("toast").textContent, /no subtitles/);
   const placedOn = (label) => panel.host.log.filter((e) => e.track === label && e.how === "overwrite")
     .map((e) => [e.file, ...[e.at, e.in, e.out].map((n) => Math.round(n * 100) / 100)]);
   assert.deepEqual(placedOn("V1"), [["/m/camA_01.mov", 0, 910, 920], ["/m/camA_01.mov", 10, 710, 722]], "the later hook plays first");

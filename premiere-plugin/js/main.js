@@ -1384,7 +1384,7 @@ function renderReels() {
       ${reel.whyItWorks ? `<div class="why">${escapeHtml(reel.whyItWorks)}</div>` : ""}
       <div class="actions">
         <button class="btn small primary build" title="Create this reel's 9:16 sequence with captions already placed on it">🎬 Build</button>
-        <button class="btn small ghost caps" title="Review and edit this reel's captions before building">✏️ Captions</button>
+        <button class="btn small ghost caps${reel.viral ? " hidden" : ""}" title="Review and edit this reel's captions before building">✏️ Captions</button>
         <button class="btn small ghost srt" title="Save this reel's .srt caption file">📝 SRT</button>
         <span class="status"></span>
       </div>`;
@@ -1449,13 +1449,14 @@ async function buildReels(reels) {
         segments: r.buildSegments || r.segments,
         everyTrack: everyTrackOf(r),
         reframe: { cropX: 0.5, cropY: 0.5, zoom: 1, srcW: meta.width || 1920, srcH: meta.height || 1080 },
-        captionBlocks: r.captionBlocks,
+        // Viral reels are built with no subtitles: they are styled later, in Style Studio.
+        captionBlocks: r.viral ? [] : r.captionBlocks,
         // Both pre-rendered from the JSON caption master (§2/§6) so Premiere
         // gets exactly what the editor reviewed/edited in the Captions panel,
         // not a re-derivation in ExtendScript. xmlText is the primary path
         // (applyGraphicsXml); srtText is the legacy native-caption-bin fallback.
-        srtText: reelToSrt(r),
-        xmlText: buildXmlForReel(r, trueFps),
+        srtText: r.viral ? "" : reelToSrt(r),
+        xmlText: r.viral ? "" : buildXmlForReel(r, trueFps),
         metadata: {
           title: r.title,
           caption: r.caption,
@@ -1493,7 +1494,9 @@ async function buildReels(reels) {
     });
     const okReels = (res.data.built || []).filter((b) => b && b.ok).length;
     const warns = res.data.warnings || [];
-    const captionNote = "Karaoke captions are placed as editable Premiere text graphics.";
+    const captionNote = reels.every((r) => r.viral)
+      ? "Viral reels have no subtitles."
+      : "Karaoke captions are placed as editable Premiere text graphics.";
     toast(`Built ${okReels} reel sequence(s). ${captionNote}` + (warns[0] ? " " + warns[0] : ""), "ok");
   } catch (e) {
     reels.forEach((r) => setReelStatus(r, "Failed", "err"));

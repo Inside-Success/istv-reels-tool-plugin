@@ -19,6 +19,7 @@ Only the **Viral reels** button changes. **Generate the reels** is the same.
 - With synced Cam A and Cam B on separate video tracks, reels switch between them at
   sentence ends and joins. The voice comes only from the chosen audio track.
 - A hook pulled from later in the answer now plays first (it was re-sorted by time).
+- Viral reels are built with no subtitles. The SRT button still saves a file if needed.
 - Up to 30 reels (the panel stopped at 20).
 - Every cut and camera switch sits on a whole frame at the footage's own rate (23.976,
   25, 29.97...). If Cam A and Cam B have different rates, the panel says so.
