@@ -6,6 +6,42 @@ each session instead of editing old ones.
 
 ---
 
+## 2026-12-23 — Viral reels: real questions, judged clean-up, purposeful cameras
+
+Only the **Viral reels** button changes. **Generate the reels** is the same.
+
+- **Questions** come from the recording in the interviewer's own words: Claude points at
+  the lines, and code copies the text from the transcript. A question nobody asked is
+  dropped. A second look at every unused interviewer line catches missed follow-ups.
+- **One reel for every answered question.** "How many reels" does not apply. A question
+  with no usable answer is listed in the document with the reason.
+- **Length** follows the answer: no target, no cap, no padding. The take that says the
+  most wins over a tidier one that says less.
+- **Clean-up is judged, not timed.** Openings are strict. In the middle, pauses and "um"s
+  stay unless that one was marked for a reason. A final pass reads every reel as it will
+  be heard and fixes false starts, broken joins and over-cutting.
+- **Cam A/B:** the angles are chosen last, on the finished reels. Cam A is the default.
+  Claude names the part that belongs on Cam B (first to last words) and why: a memory, a
+  feeling, a confession, the hardest line, or covering a cut. Because it is a part and
+  not a switch, the reel always comes back to A. No timer, never mid-sentence.
+- A question asked twice in different words is one question. Quotes are the whole
+  question. A question with a skip reason, and anything asked before the interview
+  starts, never becomes a reel.
+- Openings: a restart ("There was a, there was a") or a broken-off word is dropped, and
+  a reel never starts or ends in the middle of a sentence.
+- **Cam B fix:** in Premiere, placing camera sound on A2 also laid Cam A's picture on V2,
+  over Cam B. Cameras and voice are now placed on named tracks, then read back and
+  compared with the plan. A reel that does not match is reported as failed, not built.
+- Cam B has its own framing slider. Only the chosen voice track is brought in.
+- Names: `VRL-07-Client-Question`, 60 characters at most, with a Word document of every
+  reel and its question. No subtitles. Speaker name is required.
+- Cuts sit on whole frames at the footage's rate. A hook pulled from later plays first.
+- Suicide or self-harm mentions with no help line are flagged.
+- Known: the regular button's **Cut every track** uses the older placing code, so camera
+  sound on A2 can cover B-roll on V2 there too. Not changed here.
+
+---
+
 ## 2026-12-21 — Viral reels button (Viral Reels Shoot)
 
 - New **Viral reels** button under **Generate the reels** in the panel, for a

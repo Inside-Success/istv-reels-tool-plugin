@@ -40,6 +40,7 @@ const { createCaptionPanel } = require(path.join(EXT_ROOT, "js", "captionPanel.j
 const config = require(path.join(EXT_ROOT, "js", "config.js"));
 const timeline = require(path.join(EXT_ROOT, "js", "timeline.js"));
 const transcriptImport = require(path.join(EXT_ROOT, "js", "transcriptImport.js"));
+const viralDoc = require(path.join(EXT_ROOT, "js", "viralDoc.js"));
 const { DEFAULT_CANVAS } = config;
 
 // Fallback words-per-MOGRT-pop when a template doesn't specify karaoke.chunkSize
@@ -377,6 +378,7 @@ const els = {
   numReels: $("numReels"),
   twoPerson: $("twoPerson"),
   everyTrack: $("everyTrack"),
+  camBCrop: $("camBCrop"),
   forceTranscribe: $("forceTranscribe"),
   generateBtn: $("generateBtn"),
   viralBtn: $("viralBtn"),
@@ -757,7 +759,7 @@ async function init() {
 
 // Sequences this panel builds. They are hidden from the picker, and never
 // auto-selected: after a build the newest reel is the active sequence.
-const GENERATED_SEQUENCE_RE = /^(Reel \d+ - |Captions \()/;
+const GENERATED_SEQUENCE_RE = /^(Reel \d+ - |VRL-\d+-|Captions \()/;
 
 function sourceIsSequence() {
   return !!(state.source && state.source.kind === "sequence");
@@ -1064,9 +1066,15 @@ function showTranscriptButton(show) {
 }
 
 // ── generate: audio → transcribe → select ──────────────────────────────────────
-// viralReels: "Viral reels" — a Viral Reels Shoot: one reel per answer, best take of each line only.
+// viralReels: "Viral reels" — a Viral Reels Shoot: questions detected from the transcript, one reel per question.
 async function generate({ viralReels = false } = {}) {
   if (!state.source) return;
+  if (viralReels && !els.speaker.value.trim()) {
+    // Asked for before anything is spent: the name goes into every reel's label.
+    toast("Type the client's name in Speaker name first. It goes into every viral reel's label.", "warn");
+    if (els.speaker.focus) els.speaker.focus();
+    return;
+  }
   setGenerateDisabled(true);
   maxUnlockedStep = Math.max(maxUnlockedStep, 2);
   goToStep(2);
@@ -1150,7 +1158,7 @@ async function generate({ viralReels = false } = {}) {
 
     // 3) Claude reel selection.
     stepState("select", "active");
-    pipeMsg(viralReels ? "Selecting viral reels (one per answer, best takes only)…" : "Selecting reels…");
+    pipeMsg(viralReels ? "Finding the questions and choosing the best take of each…" : "Selecting reels…");
     const name = els.speaker.value.trim();
     const num = Math.max(1, Math.min(20, parseInt(els.numReels.value, 10) || 10));
     const analysis = await backend.selectReels(transcript, name, num, {
@@ -1163,7 +1171,7 @@ async function generate({ viralReels = false } = {}) {
     const viralNotApplied = viralReels && !(analysis && analysis.viral_reels);
 
     state.analysis = analysis;
-    state.reels = normalizeReels(analysis);
+    state.reels = normalizeReels(analysis, { viral: viralReels && !viralNotApplied, client: name });
     renderReels();
     saveCache();
     maxUnlockedStep = 3;
@@ -1172,7 +1180,7 @@ async function generate({ viralReels = false } = {}) {
     if (viralNotApplied) {
       toast("The backend has not been updated for Viral reels yet, so these are regular reels.", "warn");
     } else {
-      toast(viralReels ? "Viral reels ready. Click Build the Reels." : "Reels ready. Click Build the Reels.", "ok");
+      toast(viralReels ? "Viral reels ready. Click Build the Reels." + viralSummary(analysis, name) + (await cameraRateNote()) : "Reels ready. Click Build the Reels.", "ok");
     }
   } catch (e) {
     const active = els.steps.querySelector(".active");
@@ -1193,7 +1201,7 @@ async function generate({ viralReels = false } = {}) {
 }
 
 // ── normalize analysis reels for display + build ────────────────────────────────
-function normalizeReels(analysis) {
+function normalizeReels(analysis, { viral = false, client = "" } = {}) {
   const reels = Array.isArray(analysis && analysis.reels) ? analysis.reels : [];
   return reels.map((r, i) => {
     const sheet = Array.isArray(r.editor_cut_sheet) ? r.editor_cut_sheet : [];
@@ -1202,9 +1210,14 @@ function normalizeReels(analysis) {
         startSec: num(row.start_time_seconds),
         endSec: num(row.end_time_seconds),
         role: String(row.role || "BODY").toUpperCase(),
+        order: num(row.order),
       }))
       .filter((s) => s.endSec > s.startSec)
-      .sort((a, b) => a.startSec - b.startSec);
+      // Viral reels play in the order they were chosen: a hook pulled from later stays first.
+      .sort((a, b) => (viral && a.order - b.order) || a.startSec - b.startSec)
+      .map(({ startSec, endSec, role }) => ({ startSec, endSec, role }));
+    // Cuts sit on whole frames of this footage (23.976, 25, 29.97...).
+    if (viral) segments = timeline.snapSpans(segments, state.source && state.source.meta && state.source.meta.fps);
     if (!segments.length) {
       const a = num(r.start_time_seconds);
       segments = [{ startSec: a, endSec: num(r.end_time_seconds, a + 30), role: "HOOK" }];
@@ -1250,11 +1263,13 @@ function normalizeReels(analysis) {
       index: i + 1,
       rank: num(r.rank, i + 1),
       title: String(r.title || `Reel ${i + 1}`),
+      viral,
+      label: viral ? viralDoc.reelLabel(r, i + 1, client) : "", // names the sequence, SRT and question document row
       caption: String(r.caption || ""),
       hashtags: Array.isArray(r.hashtags) ? r.hashtags : [],
       whyItWorks: String(r.why_it_works || r.theme || ""),
       spokenHook: String(r.spoken_hook || ""),
-      checks: pictureChecks(buildSegments, lostSec),
+      checks: pictureChecks(buildSegments, lostSec).concat(viral && Array.isArray(r.review_notes) ? r.review_notes : []),
       segments,
       buildSegments, // null for a single-file source: the host then cuts `segments` from that file
       durationSec: Math.round(durationSec * 10) / 10,
@@ -1266,6 +1281,63 @@ function normalizeReels(analysis) {
       built: false,
     };
   });
+}
+
+/** Where Cam B's 9:16 slice sits in its wide frame: 0 left edge, 1 right edge. */
+function camBCrop() {
+  const v = els.camBCrop ? parseFloat(els.camBCrop.value) : 50;
+  return Number.isFinite(v) ? Math.max(0, Math.min(100, v)) / 100 : 0.5;
+}
+
+/** The two camera tracks viral reels switch between, or [] when there is only one. */
+function viralCameras() {
+  return sourceIsSequence() ? timeline.cameraTracks(state.source.layout) : [];
+}
+
+/** A line for the toast when Cam A and Cam B were recorded at different frame rates, or "". */
+async function cameraRateNote() {
+  try {
+    const layout = state.source.layout;
+    const files = viralCameras().map((i) => layout.videoTracks.filter((t) => t.index === i)[0].clips.filter((c) => !timeline.clipProblem(c))[0].mediaPath);
+    if (files.length < 2) return "";
+    const [a, b] = (await Promise.all(files.map((f) => ffmpeg.probe(f)))).map((m) => m.fps);
+    if (Math.abs(timeline.exactFps(a) - timeline.exactFps(b)) < 0.01) return "";
+    return ` Cam A is ${a} fps and Cam B is ${b} fps: the reels run at Cam A's rate, so check that Cam B moves smoothly and stays in sync.`;
+  } catch (e) {
+    return ""; // the check is a courtesy: never hold up the reels for it
+  }
+}
+
+/** Save the question document next to the footage. Returns the lines to add to the toast. */
+function viralSummary(analysis, client) {
+  let text = "";
+  const asked = (analysis.questions || []).length;
+  if (asked) text += ` ${asked} questions found, ${state.reels.length} reels.`;
+  try {
+    const dir = path.join(path.dirname((state.source && state.source.path) || os.tmpdir()), "ISTV_Viral_Reels");
+    fs.mkdirSync(dir, { recursive: true });
+    const used = state.reels.map((r) => r._raw.question_id);
+    const doc = viralDoc.questionDoc({
+      client,
+      reels: state.reels.map((r) => ({
+        label: r.label,
+        question: r._raw.question || "",
+        textHook: r._raw.question_label || r._raw.question || "", // as asked, never rewritten
+        durationSec: r.durationSec,
+        startSec: r.segments.length ? Math.min(...r.segments.map((s) => s.startSec)) : 0,
+        notes: r.checks,
+      })),
+      unused: (analysis.questions || []).filter((q) => used.indexOf(q.id) === -1).filter((q) => q.question)
+        .map((q) => `${q.question}: ${q.skip_reason || "no reel was returned, check the footage"}`),
+    });
+    const file = path.join(dir, `${viralDoc.clip(client, 40) || "Client"} - Viral Reels Questions.docx`);
+    fs.writeFileSync(file, doc);
+    text += ` Question document saved: ${file}.`;
+  } catch (e) {
+    text += ` The question document could not be saved (${e.message}).`;
+  }
+  if (viralCameras().length < 2) text += " Only one camera track was found, so there are no camera switches. Put synced Cam A and Cam B on separate video tracks to get them.";
+  return text;
 }
 
 /** Problems mapping a reel onto the timeline's picture (sequence sources only). */
@@ -1319,7 +1391,7 @@ function renderReels() {
     div.innerHTML = `
       <div class="head">
         <span class="rank">#${reel.rank}</span>
-        <span class="title">${escapeHtml(reel.title)}</span>
+        <span class="title">${escapeHtml(reel.label || reel.title)}</span>
         <span class="dur">${reel.durationSec}s</span>
       </div>
       ${reel.caption ? `<div class="cap">${escapeHtml(reel.caption)}</div>` : ""}
@@ -1328,7 +1400,7 @@ function renderReels() {
       ${reel.whyItWorks ? `<div class="why">${escapeHtml(reel.whyItWorks)}</div>` : ""}
       <div class="actions">
         <button class="btn small primary build" title="Create this reel's 9:16 sequence with captions already placed on it">🎬 Build</button>
-        <button class="btn small ghost caps" title="Review and edit this reel's captions before building">✏️ Captions</button>
+        <button class="btn small ghost caps${reel.viral ? " hidden" : ""}" title="Review and edit this reel's captions before building">✏️ Captions</button>
         <button class="btn small ghost srt" title="Save this reel's .srt caption file">📝 SRT</button>
         <span class="status"></span>
       </div>`;
@@ -1361,9 +1433,21 @@ async function buildReels(reels) {
     // Cut the whole edit (every video and audio track) when the source is a
     // sequence and the box is ticked; otherwise only the main picture, as before.
     const cutEveryTrack = sourceIsSequence() && !!(els.everyTrack && els.everyTrack.checked);
-    const everyTrackOf = (r) => (cutEveryTrack ? timeline.everyTrackPieces(r.segments, state.source.layout) : null);
+    // Viral reels switch between Cam A and Cam B when the sequence has both.
+    const cams = reels.some((r) => r.viral) ? viralCameras() : [];
+    const useCams = (r) => r.viral && cams.length === 2;
+    const everyTrackOf = (r) => (cutEveryTrack && !useCams(r) ? timeline.everyTrackPieces(r.segments, state.source.layout) : null);
+    const multicamOf = (r) => {
+      if (!useCams(r)) return null;
+      const layout = state.source.layout;
+      const plan = timeline.cameraPlan(r.segments, (r._raw && r._raw.camera_cues) || [], cams, layout, trueFps);
+      const pieces = timeline.multicamPieces(r.segments, plan, cams, layout, { audioTrackIndex: state.source.audioTrackIndex, fps: trueFps });
+      const frameA = { cropX: 0.5, cropY: 0.5, zoom: 1, srcW: meta.width || 1920, srcH: meta.height || 1080 };
+      const frameB = { ...frameA, cropX: camBCrop() };
+      return { ...pieces, reframe: pieces.upperIsB ? [frameA, frameB] : [frameB, frameA] };
+    };
     const payload = {
-      sourceSequenceId: cutEveryTrack ? state.source.sequenceId : "",
+      sourceSequenceId: cutEveryTrack || cams.length === 2 ? state.source.sequenceId : "",
       sourcePath: state.source.path,
       canvas: DEFAULT_CANVAS,
       fps: trueFps || (meta.fps && meta.fps > 0 ? meta.fps : 0), // match the reel sequence to the source fps
@@ -1380,16 +1464,19 @@ async function buildReels(reels) {
         id: r.id,
         index: r.index,
         title: r.title,
+        label: r.label || "",
         segments: r.buildSegments || r.segments,
         everyTrack: everyTrackOf(r),
+        multicam: multicamOf(r),
         reframe: { cropX: 0.5, cropY: 0.5, zoom: 1, srcW: meta.width || 1920, srcH: meta.height || 1080 },
-        captionBlocks: r.captionBlocks,
+        // Viral reels are built with no subtitles: they are styled later, in Style Studio.
+        captionBlocks: r.viral ? [] : r.captionBlocks,
         // Both pre-rendered from the JSON caption master (§2/§6) so Premiere
         // gets exactly what the editor reviewed/edited in the Captions panel,
         // not a re-derivation in ExtendScript. xmlText is the primary path
         // (applyGraphicsXml); srtText is the legacy native-caption-bin fallback.
-        srtText: reelToSrt(r),
-        xmlText: buildXmlForReel(r, trueFps),
+        srtText: r.viral ? "" : reelToSrt(r),
+        xmlText: r.viral ? "" : buildXmlForReel(r, trueFps),
         metadata: {
           title: r.title,
           caption: r.caption,
@@ -1427,7 +1514,9 @@ async function buildReels(reels) {
     });
     const okReels = (res.data.built || []).filter((b) => b && b.ok).length;
     const warns = res.data.warnings || [];
-    const captionNote = "Karaoke captions are placed as editable Premiere text graphics.";
+    const captionNote = reels.every((r) => r.viral)
+      ? "Viral reels have no subtitles."
+      : "Karaoke captions are placed as editable Premiere text graphics.";
     toast(`Built ${okReels} reel sequence(s). ${captionNote}` + (warns[0] ? " " + warns[0] : ""), "ok");
   } catch (e) {
     reels.forEach((r) => setReelStatus(r, "Failed", "err"));
@@ -1506,7 +1595,7 @@ function saveSrts(reels) {
       const srt = reelToSrt(r);
       if (!srt.trim()) return;
       const safe = String(r.title || "reel").replace(/[\\/:*?"<>|]/g, "").slice(0, 40).trim() || "reel";
-      const name = `Reel_${String(r.index).padStart(2, "0")}_${safe}.srt`;
+      const name = r.label ? `${r.label}.srt` : `Reel_${String(r.index).padStart(2, "0")}_${safe}.srt`;
       fs.writeFileSync(path.join(baseDir, name), srt, "utf8");
       written++;
     });

@@ -457,7 +457,179 @@ function everyTrackPieces(spans, layout) {
   return out;
 }
 
+// ── two cameras (viral reels) ────────────────────────────────────────────────
+
+const CAM_MIN_SHARE = 0.5; // a second camera covers at least half of what the first one does
+const CAM_MIN_HOLD_SEC = 2.5; // a shot shorter than this reads as a glitch, whatever the reason for it
+const CAM_MIN_LAST_SEC = 2;
+
+// ── frame grid ──
+// Footage runs at 23.976, 24, 25, 29.97... frames a second, and a cut can only sit on
+// a frame. A cut asked for between two frames is moved by Premiere, and the picture,
+// the other camera and the captions may each move a different way: a one-frame flash.
+// So viral reels put every cut on a frame first. FRAME_NUDGE_SEC lands just inside the
+// frame, so rounding to milliseconds can never tip it into the one before.
+const FRAME_NUDGE_SEC = 0.001;
+
+/** 23.976 is really 24000/1001: over an hour the rounded number drifts. 0 when unknown. */
+function exactFps(fps) {
+  const f = num(fps);
+  if (f <= 0) return 0;
+  const ntsc = (Math.round(f) * 1000) / 1001;
+  return Math.abs(f - ntsc) < 0.006 ? ntsc : Math.abs(f - Math.round(f)) < 0.006 ? Math.round(f) : f;
+}
+
+function toFrame(sec, fps) {
+  const f = exactFps(fps);
+  return f ? Math.round((sec - FRAME_NUDGE_SEC) * f) / f + FRAME_NUDGE_SEC : sec;
+}
+
+/** Reel spans moved to whole frames ({ startSec, endSec, ... }); unchanged when fps is unknown. */
+function snapSpans(spans, fps) {
+  if (!exactFps(fps)) return spans;
+  return spans
+    .map((s) => ({ ...s, startSec: Math.max(0, toFrame(s.startSec, fps)), endSec: toFrame(s.endSec, fps) }))
+    .filter((s) => s.endSec - s.startSec > MIN_PIECE_SEC);
+}
+
+const CAM_NAME = /(?:^|[^a-z])cam(?:era)?[\s_-]*([a-z]|\d+)(?![a-z])/i;
+
+function cameraLetter(track) {
+  const names = [track.name].concat(usableClips(track).map((c) => baseName(c.mediaPath)));
+  for (let i = 0; i < names.length; i++) {
+    const m = CAM_NAME.exec(names[i] || "");
+    if (m) return m[1].toLowerCase();
+  }
+  return "";
+}
+
+/**
+ * The two camera tracks of a sequence as [main, second], or [] when there is only
+ * one. B-roll tracks cover little of the timeline, so a track counts as a camera
+ * when it covers at least half of what the fullest track does. Main is "Cam A" when
+ * the files or tracks are named that way, otherwise the lower track.
+ */
+function cameraTracks(layout) {
+  // A third camera is not used.
+  const found = layout.videoTracks
+    .map((t) => ({ index: t.index, covered: coveredSeconds(usableClips(t)), letter: cameraLetter(t) }))
+    .filter((t) => t.covered > 0);
+  const most = Math.max(0, ...found.map((t) => t.covered));
+  const cams = found.filter((t) => t.covered >= most * CAM_MIN_SHARE);
+  if (cams.length < 2) return [];
+  cams.sort((a, b) => (a.letter || "~").localeCompare(b.letter || "~") || a.index - b.index);
+  return cams.slice(0, 2).map((t) => t.index);
+}
+
+function trackCovers(track, a, b) {
+  return usableClips(track).some((c) => c.startSec <= a + EPS && c.endSec >= b - EPS);
+}
+
+/**
+ * Which camera shows when. segments: the reel's pieces in SEQUENCE seconds, in
+ * playback order. cues: [{ time, camera: "A"|"B" }] from the backend, each one a
+ * change of shot chosen for what is being said, at the start of that sentence.
+ * Returns the same stretch of footage as [{ startSec, endSec, camera }] (camera: a
+ * track index).
+ *
+ * There is no timer and nothing is added here: the reel opens on the main camera and
+ * changes only at a cue. A join is covered only when the backend chose to cover it.
+ */
+function cameraPlan(segments, cues, cams, layout, fps) {
+  const spans = (segments || []).map((s) => ({ a: num(s.startSec), b: num(s.endSec) })).filter((s) => s.b - s.a > MIN_PIECE_SEC);
+  const total = spans.reduce((t, s) => t + s.b - s.a, 0);
+  const wanted = (cues || []).map((c) => ({ sec: num(c.time, -1), cam: c.camera === "B" ? cams[1] : cams[0] }));
+
+  const spots = [];
+  let at = 0;
+  spans.forEach((s, i) => {
+    wanted.forEach((c) => {
+      if (c.sec < s.a - 0.25 || c.sec >= s.b - 0.3) return;
+      if (c.sec <= s.a + 0.25) {
+        // The sentence starts with the piece: the change belongs exactly on the join.
+        spots.push({ span: i, sec: s.a, reel: at, cam: c.cam });
+      } else {
+        const sec = toFrame(c.sec, fps);
+        spots.push({ span: i, sec, reel: at + sec - s.a, cam: c.cam });
+      }
+    });
+    at += s.b - s.a;
+  });
+  spots.sort((x, y) => x.reel - y.reel);
+
+  const switches = [];
+  let current = cams[0];
+  let since = 0;
+  spots.forEach((p) => {
+    const next = p.cam;
+    if (next === current || p.reel - since < CAM_MIN_HOLD_SEC || total - p.reel < CAM_MIN_LAST_SEC) return;
+    current = next;
+    since = p.reel;
+    switches.push({ span: p.span, sec: p.sec, cam: next });
+  });
+
+  const out = [];
+  current = cams[0];
+  spans.forEach((s, i) => {
+    let from = s.a;
+    const push = (to) => {
+      if (to - from <= MIN_PIECE_SEC) return;
+      // A camera that was not rolling here is never shown: stay on the one that was.
+      const covers = trackCovers(trackByIndex(layout.videoTracks, current), from, to);
+      const camera = covers ? current : current === cams[0] ? cams[1] : cams[0];
+      const last = out[out.length - 1];
+      if (last && last.camera === camera && Math.abs(last.endSec - from) < 0.001) last.endSec = to;
+      else out.push({ startSec: from, endSec: to, camera });
+      from = to;
+    };
+    switches.filter((p) => p.span === i).forEach((p) => {
+      push(p.sec);
+      current = p.cam;
+    });
+    push(s.b);
+  });
+  return out;
+}
+
+/**
+ * What to place for a reel that uses two cameras, on the REEL's own tracks:
+ *   base   the lower camera track, under the whole reel -> V1
+ *   upper  the higher camera track, only while it is on show -> V2
+ *   voice  the audio track that was transcribed -> A1
+ * The lower camera never stops, so there is no gap at a change and an editor can move
+ * one by dragging a clip edge. voiceChannel: which channel of its file the voice is
+ * (null: use the file's sound as it is). Nothing else of the edit is brought along.
+ */
+function multicamPieces(segments, plan, cams, layout, { audioTrackIndex, fps } = {}) {
+  // Where a clip lands in the reel is put on a frame too, like where it is cut.
+  const onFrame = (p) => (p.atSec > 0.002 && exactFps(fps) ? { ...p, atSec: ms(toFrame(p.atSec, fps)) } : p);
+  const all = everyTrackPieces(segments, layout);
+  const low = Math.min(cams[0], cams[1]);
+  const top = Math.max(cams[0], cams[1]);
+  const voiceClip = usableClips(trackByIndex(layout.audioTracks, audioTrackIndex))[0];
+  return {
+    base: all.video.filter((p) => p.track === low).map(onFrame),
+    upper: everyTrackPieces(plan, layout).video.filter((p) => {
+      if (p.track !== top) return false;
+      let t = 0;
+      return plan.some((s) => {
+        const from = t;
+        t += s.endSec - s.startSec;
+        return s.camera === top && p.atSec >= from - 0.002 && p.atSec < t - 0.002;
+      });
+    }).map(onFrame),
+    voice: all.audio.filter((p) => p.track === audioTrackIndex).map(onFrame),
+    voiceChannel: voiceClip ? channelRank(layout, audioTrackIndex, voiceClip) : null,
+    upperIsB: top === cams[1],
+  };
+}
+
 module.exports = {
+  cameraTracks,
+  exactFps,
+  snapSpans,
+  cameraPlan,
+  multicamPieces,
   everyTrackPieces,
   normalizeLayout,
   audioTrackSummaries,

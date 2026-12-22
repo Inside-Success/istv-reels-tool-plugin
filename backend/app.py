@@ -312,7 +312,7 @@ async def select(request: Request) -> dict:
 
     viral_reels (optional): "Viral reels" — a Viral Reels Shoot (rapid-fire Q&A
     with retakes): one reel per answer, best take of each line only, up to
-    num_reels (max 30). Leaving it out keeps the regular reels exactly as before,
+    one reel per question answered; num_reels is ignored. Leaving it out keeps the regular reels exactly as before,
     so older plugin builds are unaffected.
     """
     payload = await request.json()

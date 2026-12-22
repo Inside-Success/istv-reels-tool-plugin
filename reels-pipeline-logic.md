@@ -299,18 +299,31 @@ often produces valid JSON on a same-prompt retry.
 
 ---
 
-### 4d. Viral Reels (`VIRAL_REELS_PROMPT`)
+### 4d. Viral Reels (`VIRAL_REELS_PROMPT`, `src/viral_reels.py`)
 
-When a request carries `viral_reels: true` (the panel's **Viral reels** button,
-or `--viral-reels` on the CLI), `select_reels()` uses `VIRAL_REELS_PROMPT`
-instead of `ANALYZER_PROMPT`. It is for a Viral Reels Shoot, not the feature
-documentary: a rapid-fire Q&A with retakes. One reel per answered question, best
-take of each line only, up to `num_reels` (capped at `VIRAL_MAX_REELS = 30`,
-not forced to 3/5/10/12). The one-speaker section is copied from
-`ANALYZER_PROMPT`, so the two-person rewrite still applies. The V2 addendum is
-not added. In `cutter.py`, `build_reel_cut_sheet(..., viral_reels=True)` skips
-the head extension, gap bridges, tail extension and word-level continuation,
-since the segments next to a good take are usually the bad takes.
+Only for `viral_reels: true` (the panel's **Viral reels** button, or `--viral-reels`
+on the CLI). It is for a Viral Reels Shoot: a rapid-fire Q&A with retakes.
+
+1. **Questions** (`find_questions()`): two calls. The first lists every question with the
+   interviewer's segments; the second checks that list, merges questions asked twice,
+   completes the quotes and adds missed follow-ups. `spoken_quote()` takes every word from
+   the transcript, in order; words may be left out, never added.
+2. **One reel for every answered question** (`VIRAL_REELS_PROMPT`), from the take that
+   says the most, kept whole. `num_reels` is ignored; a question with neither a reel nor a
+   `skip_reason` is asked for again.
+3. **Cuts** (`cut_reel()`, not `cutter.py`): picks from another question are dropped, and
+   filler openings go. Inside an answer only `trims` and `tighten_after` remove anything;
+   an "um" alone is never cut unless it touches a cut. No cap, no padding.
+4. **Final listen** (`REVIEW_PROMPT`): every reel is shown as it will be heard, with
+   `[CUT]` and pauses written in, and can be corrected once.
+
+5. **Camera angles** (`CAMERA_PROMPT`): the parts that belong on Camera B, each with a
+   reason. `_camera_cues()` moves both ends to a sentence start and turns them into cues.
+
+In the panel, `cameraPlan()` follows
+the cues; `multicamPieces()` and `placeCameras()` (host.jsx) lay
+V1, V2 and A1 and compare the result with the plan. `js/viralDoc.js` makes the label
+`VRL-<id>-<client>-<question>` and the question document.
 
 ## 5. Cut-boundary math (`src/cutter.py`)
 

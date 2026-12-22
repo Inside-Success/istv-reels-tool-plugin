@@ -182,3 +182,107 @@ test("a clip with a speed change is skipped rather than placed at the wrong spee
   assert.equal(out.video.some((p) => p.name === "slowmo.mov"), false);
   assert.deepEqual(out.skipped.filter((s) => s.kind === "video"), [{ kind: "video", track: "V2", name: "slowmo.mov", reason: "has a speed change" }]);
 });
+
+// ── viral reels: two cameras ───────────────────────────────────────────────────
+
+const TWO_CAMS = timeline.normalizeLayout({
+  id: "s", name: "Rapid fire", durationSec: 1200,
+  videoTracks: [
+    { index: 0, clips: [clip("/m/ST3_CAM_A_9882.MP4", 0, 1200, 5, { index: 0 })] },
+    { index: 1, clips: [clip("/m/ST3_CAM_B_9881.MP4", 0, 1200, 9, { index: 0 })] },
+    { index: 2, clips: [clip("/m/logo.png", 100, 110, 0, { index: 0 })] },
+  ],
+  audioTracks: [
+    { index: 0, clips: [clip("/m/ST3_CAM_A_9882.MP4", 0, 1200, 5, { index: 0 })] },
+    { index: 1, clips: [clip("/m/ST3_CAM_B_9881.MP4", 0, 1200, 9, { index: 0 })] },
+    { index: 2, clips: [clip("/m/mix.wav", 0, 1200, 0, { index: 0 })] },
+    { index: 3, clips: [clip("/m/music.wav", 0, 1200, 0, { index: 0 })] },
+  ],
+});
+
+test("two synced cameras are recognised; B-roll and a single camera are not", () => {
+  assert.deepEqual(timeline.cameraTracks(TWO_CAMS), [0, 1]);
+  assert.deepEqual(timeline.cameraTracks(SESSION), []);
+  const flipped = timeline.normalizeLayout({ videoTracks: [
+    { index: 0, clips: [clip("/m/CAM_B_1.MP4", 0, 1200)] }, { index: 1, clips: [clip("/m/CAM_A_1.MP4", 0, 1200)] } ], audioTracks: [] });
+  assert.deepEqual(timeline.cameraTracks(flipped), [1, 0], "Cam A leads even when it is on V2");
+});
+
+test("cameras change only where a cue says so: no cue, no change, however long the reel", () => {
+  const span = [{ startSec: 100, endSec: 180 }];
+  assert.deepEqual(timeline.cameraPlan(span, [], [0, 1], TWO_CAMS).map((s) => s.camera), [0]);
+  const cues = [{ time: 100, camera: "A" }, { time: 118.2, camera: "B" }, { time: 140.6, camera: "A" }];
+  const plan = timeline.cameraPlan(span, cues, [0, 1], TWO_CAMS);
+  assert.deepEqual(plan, [{ startSec: 100, endSec: 118.2, camera: 0 }, { startSec: 118.2, endSec: 140.6, camera: 1 }, { startSec: 140.6, endSec: 180, camera: 0 }]);
+});
+
+test("a cue that would make a flash is ignored, and so is one outside the reel", () => {
+  const span = [{ startSec: 100, endSec: 120 }];
+  const plan = timeline.cameraPlan(span, [{ time: 101, camera: "B" }, { time: 110, camera: "B" }, { time: 111, camera: "A" }, { time: 119.2, camera: "A" }, { time: 500, camera: "B" }], [0, 1], TWO_CAMS);
+  assert.deepEqual(plan.map((s) => [s.startSec, s.camera]), [[100, 0], [110, 1]]);
+});
+
+test("a join changes camera only when a cue covers it", () => {
+  assert.deepEqual(timeline.cameraPlan([{ startSec: 100, endSec: 109 }], [], [0, 1], TWO_CAMS).map((s) => s.camera), [0]);
+  const plan = timeline.cameraPlan([{ startSec: 100, endSec: 106 }, { startSec: 130, endSec: 136 }], [{ time: 129.95, camera: "B" }], [0, 1], TWO_CAMS);
+  assert.deepEqual(plan, [{ startSec: 100, endSec: 106, camera: 0 }, { startSec: 130, endSec: 136, camera: 1 }]);
+});
+
+test("a camera that was not rolling is never shown", () => {
+  const late = timeline.normalizeLayout({ videoTracks: [
+    { index: 0, clips: [clip("/m/CAM_A.MP4", 0, 1200)] }, { index: 1, clips: [clip("/m/CAM_B.MP4", 200, 1200)] } ], audioTracks: [] });
+  assert.ok(timeline.cameraPlan([{ startSec: 100, endSec: 160 }], [{ time: 110, camera: "B" }], [0, 1], late).every((s) => s.camera === 0));
+});
+
+test("the main camera runs underneath, the second is laid only when shown, and only the chosen voice comes", () => {
+  const spans = [{ startSec: 100, endSec: 106 }, { startSec: 130, endSec: 136 }];
+  const plan = timeline.cameraPlan(spans, [{ time: 129.95, camera: "B" }], [0, 1], TWO_CAMS);
+  const out = timeline.multicamPieces(spans, plan, [0, 1], TWO_CAMS, { audioTrackIndex: 2 });
+  const at = (list) => list.map((p) => [p.track, p.atSec, p.srcInSec, p.srcOutSec]);
+  assert.deepEqual(at(out.base), [[0, 0, 105, 111], [0, 6, 135, 141]]);
+  assert.deepEqual(at(out.upper), [[1, 6, 139, 145]]);
+  assert.deepEqual(at(out.voice), [[2, 0, 100, 106], [2, 6, 130, 136]]);
+  assert.equal(out.voiceChannel, null);
+  assert.equal(out.upperIsB, true);
+});
+
+test("every viral cut sits on a whole frame, at any frame rate, with no gap or overlap", () => {
+  assert.equal(timeline.exactFps(23.976), 24000 / 1001);
+  assert.equal(timeline.exactFps(29.97), 30000 / 1001);
+  assert.equal(timeline.exactFps(25), 25);
+  assert.equal(timeline.exactFps(24), 24);
+  assert.equal(timeline.exactFps(0), 0);
+  // How far inside its frame a time sits, in frames: must never be just before a boundary.
+  const inside = (t, f) => t * f - Math.floor(t * f);
+  [23.976, 24, 25, 29.97, 30, 50, 59.94].forEach((rate) => {
+    const f = timeline.exactFps(rate);
+    // Late in a long recording, where a rounded 23.976 would already have drifted.
+    const cams = timeline.normalizeLayout({
+      videoTracks: [0, 1].map((i) => ({ index: i, clips: [clip(`/m/CAM_${"AB"[i]}.MP4`, 0, 7200, 0, { index: 0 })] })),
+      audioTracks: [{ index: 0, clips: [clip("/m/mix.wav", 0, 7200, 0, { index: 0 })] }],
+    });
+    const cues = [6958.333, 6971.111, 6985.05, 6908.7].map((time, i) => ({ time, camera: i % 2 ? "A" : "B" }));
+    const spans = timeline.snapSpans([{ startSec: 6950.1234, endSec: 6990.7777 }, { startSec: 6901.0101, endSec: 6920.4567 }], rate);
+    const plan = timeline.cameraPlan(spans, cues, [0, 1], cams, rate);
+    assert.ok(plan.length > 3);
+    const out = timeline.multicamPieces(spans, plan, [0, 1], cams, { audioTrackIndex: 0, fps: rate });
+    const frame = (t) => Math.floor(t * f + 1e-6);
+    out.base.concat(out.upper, out.voice).forEach((p) => {
+      [p.atSec, p.srcInSec, p.srcOutSec].filter((t) => t > 0).forEach((t) => assert.ok(inside(t, f) < 0.12, `${rate}: ${t}`));
+    });
+    const main = out.base;
+    let at = 0;
+    main.forEach((p) => {
+      assert.equal(frame(p.atSec), at, rate + ": the next piece starts on the frame where the last one ended");
+      at += frame(p.srcOutSec) - frame(p.srcInSec);
+    });
+  });
+});
+
+test("a third camera is left out, so it can never cover the two in use", () => {
+  const three = timeline.normalizeLayout({
+    videoTracks: ["A", "B", "C"].map((l, i) => ({ index: i, clips: [clip(`/m/CAM_${l}.MP4`, 0, 1200, 0, { index: 0 })] })),
+    audioTracks: [{ index: 0, clips: [clip("/m/mix.wav", 0, 1200, 0, { index: 0 })] }],
+  });
+  assert.deepEqual(timeline.cameraTracks(three), [0, 1]);
+});
