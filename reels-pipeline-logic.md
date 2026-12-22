@@ -304,9 +304,10 @@ often produces valid JSON on a same-prompt retry.
 Only for `viral_reels: true` (the panel's **Viral reels** button, or `--viral-reels`
 on the CLI). It is for a Viral Reels Shoot: a rapid-fire Q&A with retakes.
 
-1. **Questions** (`find_questions()`): a separate call lists every question with the
-   interviewer's segments. `spoken_quote()` copies the text from the transcript, so it is
-   never reworded. Interviewer lines no question used are put to Claude once more.
+1. **Questions** (`find_questions()`): two calls. The first lists every question with the
+   interviewer's segments; the second checks that list, merges questions asked twice,
+   completes the quotes and adds missed follow-ups. `spoken_quote()` takes every word from
+   the transcript, in order; words may be left out, never added.
 2. **One reel for every answered question** (`VIRAL_REELS_PROMPT`), from the take that
    says the most, kept whole. `num_reels` is ignored; a question with neither a reel nor a
    `skip_reason` is asked for again.
@@ -316,8 +317,11 @@ on the CLI). It is for a Viral Reels Shoot: a rapid-fire Q&A with retakes.
 4. **Final listen** (`REVIEW_PROMPT`): every reel is shown as it will be heard, with
    `[CUT]` and pauses written in, and can be corrected once.
 
-`camera_cues` say when each shot starts and why. In the panel, `cameraPlan()` follows them
-and also changes camera at a join; `multicamPieces()` and `placeCameras()` (host.jsx) lay
+5. **Camera angles** (`CAMERA_PROMPT`): the parts that belong on Camera B, each with a
+   reason. `_camera_cues()` moves both ends to a sentence start and turns them into cues.
+
+In the panel, `cameraPlan()` follows
+the cues; `multicamPieces()` and `placeCameras()` (host.jsx) lay
 V1, V2 and A1 and compare the result with the plan. `js/viralDoc.js` makes the label
 `VRL-<id>-<client>-<question>` and the question document.
 

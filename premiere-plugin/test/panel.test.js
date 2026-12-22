@@ -390,6 +390,7 @@ for (const lostSwitch of [false, true]) test("viral reels: " + (lostSwitch
     reels: [{
       id: 1, rank: 1, title: "t", question_id: 1, question: "Who checks on him?", question_label: "Who checks on him", hashtags: [],
       review_notes: ["Add 988."],
+      camera_cues: [{ time: 900, camera: "A" }, { time: 700, camera: "B" }],
       editor_cut_sheet: [
         { order: 1, start_time_seconds: 900, end_time_seconds: 910, role: "HOOK" },
         { order: 2, start_time_seconds: 700, end_time_seconds: 712, role: "PAYOFF" },

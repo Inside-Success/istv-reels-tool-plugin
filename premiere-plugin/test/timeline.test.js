@@ -222,9 +222,9 @@ test("a cue that would make a flash is ignored, and so is one outside the reel",
   assert.deepEqual(plan.map((s) => [s.startSec, s.camera]), [[100, 0], [110, 1]]);
 });
 
-test("a short reel stays on Cam A, and a join is hidden by a switch", () => {
+test("a join changes camera only when a cue covers it", () => {
   assert.deepEqual(timeline.cameraPlan([{ startSec: 100, endSec: 109 }], [], [0, 1], TWO_CAMS).map((s) => s.camera), [0]);
-  const plan = timeline.cameraPlan([{ startSec: 100, endSec: 106 }, { startSec: 130, endSec: 136 }], [], [0, 1], TWO_CAMS);
+  const plan = timeline.cameraPlan([{ startSec: 100, endSec: 106 }, { startSec: 130, endSec: 136 }], [{ time: 129.95, camera: "B" }], [0, 1], TWO_CAMS);
   assert.deepEqual(plan, [{ startSec: 100, endSec: 106, camera: 0 }, { startSec: 130, endSec: 136, camera: 1 }]);
 });
 
@@ -236,7 +236,7 @@ test("a camera that was not rolling is never shown", () => {
 
 test("the main camera runs underneath, the second is laid only when shown, and only the chosen voice comes", () => {
   const spans = [{ startSec: 100, endSec: 106 }, { startSec: 130, endSec: 136 }];
-  const plan = timeline.cameraPlan(spans, [], [0, 1], TWO_CAMS);
+  const plan = timeline.cameraPlan(spans, [{ time: 129.95, camera: "B" }], [0, 1], TWO_CAMS);
   const out = timeline.multicamPieces(spans, plan, [0, 1], TWO_CAMS, { audioTrackIndex: 2 });
   const at = (list) => list.map((p) => [p.track, p.atSec, p.srcInSec, p.srcOutSec]);
   assert.deepEqual(at(out.base), [[0, 0, 105, 111], [0, 6, 135, 141]]);

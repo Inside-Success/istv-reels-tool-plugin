@@ -81,15 +81,18 @@ The client is Speaker {{MAIN_SPEAKER_ID}}. Speaker labels can be wrong: if a lin
 
 # What counts as a question
 - Anything the interviewer asks or reads out for the client to answer: a full question, a header ("The problem with fine"), a statement to respond to ("Depression can look busy"), or a FOLLOW-UP ("How far do you push?", "What did that look like for you?"). Every follow-up that asks something new is its OWN question. These are the ones most often missed: go through the interviewer's lines one by one, from the first to the last.
-- The list is often gone through TWICE: first as a conversation, then again with the client asked to say the header and answer it cleanly. The same question asked again is ONE question with two takes, not two questions.
+- The list is often gone through TWICE: first as a conversation, then again with the client asked to say the header and answer it cleanly. The same question asked again is ONE question with two takes, not two questions, even when it is worded differently the second time ("they say it is a 10, what do you say?" and "What if they say yes?"; "everything has worked out and you still feel the same" and "Grateful and still depressed").
 - Not a question: instructions about the take ("repeat that", "just say it as a header"), small talk, scheduling, camera and sound talk, "okay, perfect".
+- Talk before the list starts (travel, their projects, how the shoot works, "is it a local college or online?") holds no questions. Leave it out completely, even when something is asked in it.
 - Never make a question out of the client's answer. If the client moves on to a new subject by themselves, that is still the answer to the last question asked.
 
 # For each question
 - "id": 1, 2, 3... in the order first asked.
 - "question_segment_ids": the segments where the interviewer asks it, every time it is asked.
-- "question_quote": what was asked, COPIED word for word from those segments: one unbroken run of words. Take the clearest single asking. Do not reword, tidy, translate, summarize or add anything. You may only leave out "um" and "uh".
-- "short_quote": the shortest unbroken run of words, also copied from those segments, that says what the question is, ideally the header the interviewer used ("The problem with fine", "Should I ask again"). At most 45 characters where the words allow it.
+- "question_quote": the COMPLETE question, in the interviewer's own words and order. Someone who reads only this must know what is being asked. Every word must be one the interviewer said; never add, swap, translate or summarize. You may leave out words that are not part of the question: "um", false starts, lead-ins ("Wow, and here's a follow-up to that, so"), notes to the client ("this one kind of relates to your story"), and the client's interruptions.
+  Wrong: "So what happens when that friend," (stops before the question). Right: "what happens when that friend, you do ask that question and they say it is a 10, what do you say to that person?"
+  Wrong: "This one kind of relates to your story." Right: "you retire on Friday or you close that business on Friday, who are you when you wake up on Monday?"
+- "short_quote": the question in as few of those same words as still make sense by themselves, under 40 characters if possible. Use the header if there is one ("The problem with fine", "Should I ask again"). It must not stop halfway ("talk to every 13 year old", "how do you kinda maybe look out" are halfway) and must not need the rest to be understood.
 - "takes": every attempt at answering it: {"first_segment_id", "last_segment_id"} of the client's answer, from the first to the last thing said for it. Stop before the next question.
 - "skip_reason": "" when there is a usable answer. Otherwise why there is none, in plain words: never answered, refused, every take breaks off, or the client asked for it not to be used.
 
@@ -108,19 +111,50 @@ def format_segments(segments: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def _tidy(tokens: list[str]) -> str:
+    """Join spoken tokens: a capital first and no stray marks. The words are not touched."""
+    text = " ".join(tokens).strip(" ,;:-\u2013\"\u201c\u201d")
+    return text[:1].upper() + text[1:]
+
+
+def _asked_words(segment_ids: list[int], seg_by_id: dict[int, dict]) -> list[str]:
+    said: list[str] = []
+    for sid in sorted(set(segment_ids)):
+        for token in str(seg_by_id[sid].get("text") or "").split():
+            if _norm(token) in _UMS:
+                if said:
+                    said[-1] = said[-1].rstrip(",")
+            elif _norm(token):
+                said.append(token)
+    return said
+
+
 def spoken_quote(quote, segment_ids: list[int], seg_by_id: dict[int, dict]) -> str:
-    """The quote as it stands in the transcript, or "" when nobody said it there."""
+    """The quote with every word taken from the transcript, in the order it was said.
+
+    Words may be left out (a false start, an interruption), never added or changed:
+    returns "" when the quote holds a word the interviewer did not say there.
+    """
     want = [t for t in (_norm(x) for x in str(quote or "").split()) if t and t not in _UMS]
+    said = _asked_words(segment_ids, seg_by_id)
+    keys = [_norm(t) for t in said]
     if not want:
         return ""
-    said: list[str] = []
-    for sid in sorted(segment_ids):
-        said += [t for t in str(seg_by_id[sid].get("text") or "").split() if _norm(t) and _norm(t) not in _UMS]
-    keys = [_norm(t) for t in said]
-    for k in range(len(keys) - len(want) + 1):
-        if keys[k:k + len(want)] == want:
-            return " ".join(said[k:k + len(want)]).strip(" ,;:-")
-    return ""
+    # Try every start and keep the tightest match, so words stay with their own asking.
+    best: list[int] = []
+    for start in (k for k, key in enumerate(keys) if key == want[0]):
+        at, picked = start, []
+        for word in want:
+            while at < len(keys) and keys[at] != word:
+                at += 1
+            if at == len(keys):
+                picked = []
+                break
+            picked.append(at)
+            at += 1
+        if picked and (not best or picked[-1] - picked[0] < best[-1] - best[0]):
+            best = picked
+    return _tidy([said[k] for k in best]) if best else ""
 
 
 def normalize_questions(raw, seg_by_id: dict[int, dict]) -> list[dict]:
@@ -146,7 +180,9 @@ def normalize_questions(raw, seg_by_id: dict[int, dict]) -> list[dict]:
             a, b = _i(take.get("first_segment_id")), _i(take.get("last_segment_id"))
             if a is not None and b is not None:
                 takes.append((min(a, b), max(a, b)))
-        question = spoken_quote(row.get("question_quote"), asked, seg_by_id) or str(seg_by_id[asked[0]].get("text") or "").strip()
+        # An answer never comes before its question: this keeps earlier chat out.
+        takes = [(max(a, min(asked)), b) for a, b in takes if b > min(asked)]
+        question = spoken_quote(row.get("question_quote"), asked, seg_by_id) or _tidy(_asked_words(asked, seg_by_id))
         seen.add(qid)
         out.append({
             "id": qid,
@@ -159,36 +195,44 @@ def normalize_questions(raw, seg_by_id: dict[int, dict]) -> list[dict]:
     return out
 
 
+CHECK_NOTE = """
+
+A FIRST LIST WAS MADE. Check it against the transcript and return the COMPLETE corrected list, in the same format:
+- MERGE questions that are the same question asked twice, also when the wording differs: one entry with all its question_segment_ids and all its takes.
+- FINISH every question_quote and short_quote that stops halfway, starts with a lead-in, or does not say what is asked. Add the missing question_segment_ids.
+- ADD what was missed, usually follow-ups. Interviewer lines not used yet are listed below.
+- REMOVE anything asked before the interview questions start, or after they end.
+- CHECK that each take really answers its question. When the client drifts to another subject, end the take before that.
+
+FIRST LIST:
+{first}
+
+INTERVIEWER LINES NOT USED BY ANY QUESTION:
+{lines}"""
+
+
 def find_questions(ask, segments: list[dict], main_speaker_id: int) -> list[dict]:
     """List every question asked. `ask(system, user)` returns Claude's parsed JSON.
 
-    A first pass tends to miss follow-ups, so any interviewer line it left
-    unexplained is put to Claude once more.
+    Two looks: one list on its own misses follow-ups, stops quotes halfway and counts
+    a question asked twice as two.
     """
     seg_by_id = {int(s["id"]): s for s in segments}
     system = QUESTIONS_PROMPT.replace("{{MAIN_SPEAKER_ID}}", str(int(main_speaker_id)))
     text = format_segments(segments)
-    questions = normalize_questions(ask(system, text).get("questions"), seg_by_id)
+    first = normalize_questions(ask(system, text).get("questions"), seg_by_id)
 
-    used = {i for q in questions for i in q["segment_ids"]}
-    left = [
+    used = {i for q in first for i in q["segment_ids"]}
+    unused = [
         s for s in segments
         if int(s.get("speaker", 0) or 0) != main_speaker_id and int(s["id"]) not in used and len(str(s.get("text") or "").split()) >= 4
     ]
-    if left:
-        have = "\n".join(f'{q["id"]}. "{q["question"]}"' for q in questions)
-        lines = "\n".join(f'[{s["id"]}] "{s["text"]}"' for s in left)
-        note = (
-            f"\n\nALREADY LISTED:\n{have}\n\nINTERVIEWER LINES NOT USED BY ANY QUESTION YET:\n{lines}\n"
-            "Return ONLY questions that were missed, usually follow-ups, in the same format. If these lines ask nothing new, return an empty list."
-        )
-        next_id = max([q["id"] for q in questions], default=0) + 1
-        for q in normalize_questions(ask(system, text + note).get("questions"), seg_by_id):
-            if not set(q["segment_ids"]) & used:
-                questions.append({**q, "id": next_id})
-                used |= set(q["segment_ids"])
-                next_id += 1
-    return questions
+    listed = json.dumps([
+        {"id": q["id"], "question_segment_ids": q["segment_ids"], "question_quote": q["question"], "short_quote": q["short"], "takes": q["takes"], "skip_reason": q["skip_reason"]}
+        for q in first
+    ])
+    note = CHECK_NOTE.format(first=listed, lines="\n".join(f'[{s["id"]}] "{s["text"]}"' for s in unused) or "none")
+    return normalize_questions(ask(system, text + note).get("questions"), seg_by_id) or first
 
 
 def questions_note(questions: list[dict]) -> str:
@@ -258,6 +302,61 @@ def _apply_trims(kept: list[dict], trims, seg_id_of: dict[int, int]) -> list[dic
                 kept = [w for p, w in enumerate(kept) if p not in drop]
                 break
     return kept
+
+
+def _drop_restart(kept: list[dict]) -> list[dict]:
+    """Start at the last attempt when the first words are said again: "There was a, there
+    was a lady", "Give me one cla- if you can give me one class". Only the opening."""
+    keys = [_norm(w.get("word")) for w in kept[:18]]
+    raw = [str(w.get("word") or "").rstrip() for w in kept[:18]]
+    start = 0
+    for k in range(min(8, len(keys) - 1)):
+        if re.search(r"\w[-\u2013\u2014]$", raw[k]):
+            start = k + 1  # a word that was broken off
+    for size, reach in ((4, 12), (3, 12), (2, 3), (1, 2)):
+        moved = True
+        while moved:
+            moved = False
+            head = keys[start:start + size]
+            if len(head) < size or not all(head):
+                break
+            for at in range(start + 1, min(start + reach, len(keys) - size) + 1):
+                ended = raw[at - 1].endswith((".", "!", "?"))
+                if keys[at:at + size] == head and (not ended or keys[start:at] == keys[at:at + at - start]):
+                    # "Give me one, if you can give me one...": the new start is "if you can".
+                    fresh = size > 1 and at > start + size and raw[start + size - 1].endswith((",", "-", "\u2013"))
+                    start, moved = (start + size if fresh else at), True
+                    break
+    return kept[start:] if len(kept) - start > MIN_WORDS_LEFT else kept
+
+
+def _whole_sentences(kept: list[dict], pos: dict[int, int], spoken: list[dict], allowed: set[int], trimmed: set[int]) -> list[dict]:
+    """Give the first and last sentence back the words a segment break cut off.
+
+    Segments can break in the middle of a sentence, at a breath. Words Claude chose to
+    remove, another speaker's words and anything past a real pause are left out.
+    """
+    def ends(w: dict) -> bool:
+        return str(w.get("word") or "").rstrip("\"'\u201d) ").endswith((".", "!", "?"))
+
+    def joined(a: dict, b: dict) -> bool:
+        return _f(b["start"]) - _f(a["end"]) < 1.0 and int(a.get("speaker", 0) or 0) in allowed and int(b.get("speaker", 0) or 0) in allowed
+
+    head: list[dict] = []
+    at = pos[kept[0]["_wi"]]
+    while at > 0 and len(head) < 12 and not ends(spoken[at - 1]) and joined(spoken[at - 1], spoken[at]) and spoken[at - 1]["_wi"] not in trimmed:
+        at -= 1
+        head.insert(0, spoken[at])
+    if at > 0 and head and not ends(spoken[at - 1]) and joined(spoken[at - 1], spoken[at]):
+        head = []  # still not a sentence start: do not guess
+    tail: list[dict] = []
+    at = pos[kept[-1]["_wi"]]
+    while not ends(spoken[at]) and at + 1 < len(spoken) and len(tail) < 12 and joined(spoken[at], spoken[at + 1]) and spoken[at + 1]["_wi"] not in trimmed:
+        at += 1
+        tail.append(spoken[at])
+    if tail and not ends(tail[-1]):
+        tail = []
+    return head + kept + tail
 
 
 def _trim_opening(kept: list[dict]) -> list[dict]:
@@ -344,20 +443,90 @@ def _rows_from_words(kept: list[dict], pos: dict[int, int], spoken: list[dict], 
     return rows
 
 
-def _camera_cues(raw, kept: list[dict], seg_id_of: dict[int, int], pos: dict[int, int], spoken: list[dict]) -> list[dict]:
-    """[{time, camera: "A"|"B", why}]: when each shot starts, in recording seconds."""
-    cues = []
-    for row in raw if isinstance(raw, list) else []:
-        if not isinstance(row, dict):
+MIN_SHOT_SECONDS = 2.5
+B_REASONS = {"memory", "feeling", "confession", "hardest_line", "covers_cut"}
+
+
+def _find_words(quote, kept: list[dict], inside: list[int]) -> tuple[int, int] | None:
+    """Where the quoted words sit among kept[inside], as (first, one past the last)."""
+    want = [t for t in (_norm(x) for x in str(quote or "").split()) if t]
+    for k in inside:
+        if want and [_norm(w.get("word")) for w in kept[k:k + len(want)]] == want:
+            return k, k + len(want)
+    return None
+
+
+def _camera_cues(raw, kept: list[dict], seg_id_of: dict[int, int], pos: dict[int, int], spoken: list[dict], rows: list[dict]) -> list[dict]:
+    """[{time, camera, why}] in recording seconds, from the parts chosen for Camera B.
+
+    Claude names a part (first and last segment) and a reason, never a single switch:
+    so B always ends and the reel comes back to A. Both ends move to where a sentence
+    starts, because a segment can begin in the middle of one.
+    """
+    def cut_before(k: int) -> bool:
+        return k > 0 and pos[kept[k]["_wi"]] != pos[kept[k - 1]["_wi"]] + 1
+
+    def starts_sentence(k: int) -> bool:
+        return k == 0 or cut_before(k) or str(kept[k - 1].get("word") or "").rstrip("\"'\u201d) ").endswith((".", "!", "?"))
+
+    def on_reel(k: int) -> float:
+        t, wi = 0.0, pos[kept[k]["_wi"]]
+        for row in rows:
+            if pos[row["first_word_index"]] <= wi <= pos[row["last_word_index"]]:
+                return t + _f(kept[k]["start"]) - row["start_time_seconds"]
+            t += row["end_time_seconds"] - row["start_time_seconds"]
+        return t
+
+    total = sum(r["end_time_seconds"] - r["start_time_seconds"] for r in rows)
+    shots: list[list] = []
+    for part in raw if isinstance(raw, list) else []:
+        if not isinstance(part, dict) or part.get("reason") not in B_REASONS:
             continue
-        camera = str(row.get("camera") or "").strip().upper()
-        first = next((w for w in kept if seg_id_of.get(w["_wi"]) == _i(row.get("from_segment_id"))), None)
-        if camera not in ("A", "B") or first is None:
+        lo, hi = _i(part.get("first_segment_id")), _i(part.get("last_segment_id"))
+        if lo is None or hi is None:
             continue
-        before = spoken[pos[first["_wi"]] - 1] if pos[first["_wi"]] > 0 else None
-        # Just before the sentence starts, inside the breath and never on the last word.
-        time = max(_f(first["start"]) - 0.12, (_f(before["end"]) + _f(first["start"])) / 2 if before else 0.0)
-        cues.append({"time": round(time, 3), "camera": camera, "why": str(row.get("why") or "").strip()[:160]})
+        inside = [k for k, w in enumerate(kept) if lo <= seg_id_of[w["_wi"]] <= hi]
+        if not inside:
+            continue
+        a, b = inside[0], inside[-1] + 1
+        # A segment can hold several sentences: the quoted words say which one.
+        first = _find_words(part.get("first_words"), kept, inside)
+        last = _find_words(part.get("last_words"), kept, inside)
+        if first is not None:
+            a = first[0]
+        if last is not None and last[1] > a:
+            b = last[1]
+        if part["reason"] == "covers_cut":
+            a = next((k for k in inside if cut_before(k)), None)
+            if a is None:
+                continue
+        while not starts_sentence(a):
+            a -= 1
+        while b < len(kept) and not starts_sentence(b):
+            b += 1
+        shots.append([a, b, str(part.get("why") or part["reason"]).strip()[:160]])
+    shots.sort()
+
+    merged: list[list] = []
+    for a, b, why in shots:
+        if merged and (a <= merged[-1][1] or on_reel(a) - on_reel(merged[-1][1]) < MIN_SHOT_SECONDS):
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b, why])
+
+    def moment(k: int) -> float:
+        # Inside the breath before the sentence, never on the last word.
+        before = spoken[pos[kept[k]["_wi"]] - 1] if pos[kept[k]["_wi"]] > 0 else None
+        return round(max(_f(kept[k]["start"]) - 0.12, (_f(before["end"]) + _f(kept[k]["start"])) / 2 if before else 0.0), 3)
+
+    cues = [{"time": moment(0), "camera": "A", "why": "opening"}]
+    for a, b, why in merged:
+        end = on_reel(b) if b < len(kept) else total
+        if on_reel(a) < MIN_SHOT_SECONDS or end - on_reel(a) < MIN_SHOT_SECONDS:
+            continue
+        cues.append({"time": moment(a), "camera": "B", "why": why})
+        if b < len(kept) and total - end >= 2:
+            cues.append({"time": moment(b), "camera": "A", "why": "back to the viewer"})
     return cues
 
 
@@ -383,6 +552,9 @@ def _script(kept: list[dict], pos: dict[int, int], seg_id_of: dict[int, int], ti
 REVIEW_PROMPT = """You are the finishing editor on a set of Viral Reels. Each reel is one answer from a raw Q&A. Below the raw transcript you get every reel EXACTLY as it will be heard: [12] starts a transcript segment, [CUT] is a place where words were removed, (pause 1.4s) is a silence that will play.
 
 Read each reel out loud in your head as a stranger who only sees the question on screen. Fix ONLY real problems:
+- It does not ANSWER the question on screen, or takes too long to get to it. Use the take, or the part of it, where the client answers that question directly.
+- It keeps something about the shoot itself: the questions, the crew, or a note or message the client got from the team.
+- It names or describes a way to die or to hurt oneself. Remove that line, or use the take without it.
 - It opens on a false start, a half sentence, "okay", "so", "um", or a repeat of the same words ("Give me one, if you can give me one").
 - It starts or ends in the middle of a sentence, or ends before the thought lands.
 - Something is missing on either side of a [CUT]: "that person" with nobody named, a comparison with its explanation gone, a sentence that no longer reads as correct speech.
@@ -392,10 +564,37 @@ Read each reel out loud in your head as a stranger who only sees the question on
 Leave good reels alone. Use only segments of that question's own answers.
 
 # Output: ONLY valid JSON. List only the reels you changed, each with ALL of these fields as they should now be:
-{"fixes": [{"question_id": 1, "order_mode": "chronological", "segment_ids": [0], "trims": [{"segment_id": 0, "remove": ""}], "tighten_after": [], "camera": [{"from_segment_id": 0, "camera": "A", "why": ""}], "problem": ""}]}
+{"fixes": [{"question_id": 1, "order_mode": "chronological", "segment_ids": [0], "trims": [{"segment_id": 0, "remove": ""}], "tighten_after": [], "problem": ""}]}
 If nothing needs fixing: {"fixes": []}"""
 
-EDIT_FIELDS = ("order_mode", "segment_ids", "trims", "tighten_after", "camera")
+CAMERA_PROMPT = """You are choosing camera angles for a set of finished Viral Reels. The cuts are final. Each reel is one person's answer; you get it as it will be heard: [12] starts a transcript segment, [CUT] is a place where words were removed, (pause 1.4s) is a silence that plays.
+
+CAMERA A is the main shot, from the front: the person talking TO the viewer. It is on by default, it opens every reel, and most of every reel stays on it.
+CAMERA B is a close shot from the side: the person opening up about THEMSELVES. It has to be earned.
+
+For each reel, list only the PARTS that belong on B, from their first segment to their last. Everything outside them is A, so the reel comes back to A when the part ends. End a part as soon as its reason is over.
+
+A part belongs on B only for one of these reasons:
+- "memory": they relive something that happened to THEM ("When I was asked to smile for the camera, it hurt").
+- "feeling": they say what it is like inside, for them ("I can't do what everybody else is doing, and that makes me feel even worse").
+- "confession": they admit something hard ("I've been in a hospital 15 times").
+- "hardest_line": the one line of the answer that lands heaviest ("You lost something that was very, very dear to you").
+- "covers_cut": there is a [CUT] in the middle of the reel and the words after it are not an explanation or advice. Keep it to the sentence or two after the cut.
+
+These stay on A, also when they contain "I" or "me":
+- explaining, defining, comparing, an analogy (a broken arm, a sliver, a whirlpool, a bomb)
+- advice and instructions ("So talk to me then", "Don't try to force them", "The best thing to do is")
+- examples about people in general ("People will go to work and do what they're supposed to do")
+- setting up a story, listing things, summing up
+The test: could the viewer be told this by an expert? Then it is A. Could only this person say it, because it happened to them or they feel it? Then it may be B.
+
+Many reels have no such part: return an empty list for them. Most others have one part, rarely two. A part is usually one to four sentences. For a long story, use B for its emotional peak, not the whole story.
+
+# Output: ONLY valid JSON, one entry per reel:
+{"reels": [{"question_id": 1, "b_shots": [{"first_segment_id": 0, "first_words": "the first 3-5 words of the part, copied", "last_segment_id": 0, "last_words": "the last 3-5 words of the part, copied", "reason": "memory", "why": ""}]}]}"""
+
+
+EDIT_FIELDS = ("order_mode", "segment_ids", "trims", "tighten_after")
 
 
 def edit_of(row: dict) -> dict:
@@ -457,7 +656,13 @@ def cut_reel(
         return False
 
     kept = _apply_trims(kept, reel.get("trims"), picked)
-    kept = _trim_joins(_trim_ending(_trim_opening(kept)), pos)
+    trimmed = set(picked) - {w["_wi"] for w in kept}
+    if order_mode == "chronological":
+        kept = _whole_sentences(kept, pos, spoken, allowed_speakers, trimmed)
+        for w in kept:
+            picked.setdefault(w["_wi"], ids[0] if w["_wi"] < min(picked) else ids[-1])
+    kept = _trim_opening(_drop_restart(_trim_opening(kept)))
+    kept = _trim_joins(_trim_ending(kept), pos)
     tighten = {i for i in (_i(x) for x in reel.get("tighten_after") or []) if i is not None}
 
     rows = _rows_from_words(kept, pos, spoken, duration, tighten, picked)
@@ -492,7 +697,7 @@ def cut_reel(
         "hook_line_end_seconds": rows[0]["end_time_seconds"],
         "transcript_excerpt": text,
         "review_notes": notes,
-        "camera_cues": _camera_cues(reel.get("camera"), kept, picked, pos, spoken),
+        "camera_cues": _camera_cues(reel.get("b_shots"), kept, picked, pos, spoken, rows),
         "script": _script(kept, pos, picked, tighten),
     })
     question = next((q for q in questions if q["id"] == reel.get("question_id")), None)

@@ -532,8 +532,8 @@ function trackCovers(track, a, b) {
  * Returns the same stretch of footage as [{ startSec, endSec, camera }] (camera: a
  * track index).
  *
- * There is no timer. The reel opens on the main camera and changes only at a cue, or
- * at a join between two pieces, where a change hides the jump in the picture.
+ * There is no timer and nothing is added here: the reel opens on the main camera and
+ * changes only at a cue. A join is covered only when the backend chose to cover it.
  */
 function cameraPlan(segments, cues, cams, layout, fps) {
   const spans = (segments || []).map((s) => ({ a: num(s.startSec), b: num(s.endSec) })).filter((s) => s.b - s.a > MIN_PIECE_SEC);
@@ -543,19 +543,16 @@ function cameraPlan(segments, cues, cams, layout, fps) {
   const spots = [];
   let at = 0;
   spans.forEach((s, i) => {
-    let atJoin = i > 0;
     wanted.forEach((c) => {
       if (c.sec < s.a - 0.25 || c.sec >= s.b - 0.3) return;
       if (c.sec <= s.a + 0.25) {
         // The sentence starts with the piece: the change belongs exactly on the join.
-        atJoin = false;
         spots.push({ span: i, sec: s.a, reel: at, cam: c.cam });
       } else {
         const sec = toFrame(c.sec, fps);
         spots.push({ span: i, sec, reel: at + sec - s.a, cam: c.cam });
       }
     });
-    if (atJoin) spots.push({ span: i, sec: s.a, reel: at, cam: null });
     at += s.b - s.a;
   });
   spots.sort((x, y) => x.reel - y.reel);
@@ -564,7 +561,7 @@ function cameraPlan(segments, cues, cams, layout, fps) {
   let current = cams[0];
   let since = 0;
   spots.forEach((p) => {
-    const next = p.cam == null ? (current === cams[0] ? cams[1] : cams[0]) : p.cam;
+    const next = p.cam;
     if (next === current || p.reel - since < CAM_MIN_HOLD_SEC || total - p.reel < CAM_MIN_LAST_SEC) return;
     current = next;
     since = p.reel;

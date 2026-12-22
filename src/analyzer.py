@@ -267,7 +267,7 @@ The questions were already found in this recording and are listed after the tran
 - STAY INSIDE THE QUESTION (hard rule): every segment of a reel comes from the takes of its own question. Never join a line from another question, however well it seems to fit.
 
 # STEP 2: choose the take and keep it whole
-1. Compare the takes of the question. Choose the one that SAYS THE MOST to a stranger: a real reason, a picture, a story, something to use. A tidy one-line second take that only restates the question ("it's not really what actually happens") loses to a fuller first answer, even if the first one stumbles at the start: trim the stumble. Only when both say as much, choose the clearer one, then the later one.
+1. The reel must ANSWER THE QUESTION ON SCREEN, directly. Drop any take, or any part of one, where the client is talking about something else or says they can't answer. Among the takes that do answer it, choose the one that SAYS THE MOST to a stranger: a real reason, a picture, a story, something to use. A tidy one-line second take that only restates the question ("it's not really what actually happens") loses to a fuller first answer, even if the first one stumbles at the start: trim the stumble. Only when both say as much, choose the clearer one, then the later one.
 2. Use that ONE take as the reel, from its first real line to the line where the thought finishes. Keep it continuous: do not skip sentences to make it shorter.
 3. Leave out a segment only when it is a false start, a repeat, a flub, crew talk, the interviewer speaking, or a real detour that has nothing to do with the question. When you leave something out, read the lines on both sides together: they must still make sense. Never cut the line that explains a comparison, says who "they" or "that person" is, or sets up what comes next.
 4. Borrow from another take of the SAME question only when the chosen take has a broken or missing line that the answer needs. Borrow that one line, not a patchwork.
@@ -286,21 +286,13 @@ Every removal is a visible jump in the picture, so it has to be worth it. When i
 - DETOURS: remove a detour only when it has nothing to do with the question. An example, an aside about their own life or a comparison is usually what makes the answer theirs: keep it.
 - "trims": to remove words INSIDE a segment, list {"segment_id": id, "remove": "the exact words, copied from the transcript"}. What is left must read as correct speech.
 - HOOK PULL: if a later line of the same take is a clearly stronger opener, you may lead with it ("order_mode": "hook_pull", ids in the order they should be heard). Do this rarely.
-- BEHIND THE SCENES: leave out anything about the shoot itself, the questions, the crew, or messages from the production team.
+- BEHIND THE SCENES: leave out anything about the shoot itself, the questions, the crew, or a note or message the client got from the production team, even inside a personal story.
 - LANDING: end on the line that finishes the thought: a takeaway, a punchline or a resolved story beat. Never end mid-phrase, on a connective ("and/but/so"), on "okay", or on "I don't know if that answers it". MULTI-SPEAKER ENDINGS: the reel must end on Speaker {{MAIN_SPEAKER_ID}}'s own landed thought, not on someone else's voice. THE LOOK-AHEAD CHECK: read the next segment spoken by Speaker {{MAIN_SPEAKER_ID}} after your current last segment. If it completes the thought, include it.
 - FINAL LISTEN: read the reel's lines in order, with the trims applied. It must sound like one person giving one answer: no repeated phrase, no jump in logic, no question from the interviewer.
 - ACCURATE: titles, captions and hooks must be true to what was said. Never embellish, overclaim, or build on transcription garble.
 
-# STEP 4: which camera, and why
-There are two cameras on the same moment. CAMERA A is the main shot: wider, from the front. CAMERA B is a closer shot from the side. In "camera", list each change of shot: {"from_segment_id": id, "camera": "A" or "B", "why": "a few words"}. A change happens where that segment starts.
-- Open on A. The viewer has to meet the person first.
-- Go to B when the answer turns inward: a confession, a feeling, a memory, the hardest or most personal line. Being closer should mean something.
-- Go back to A when they step out of it: to explain, to give advice, to speak to the viewer, or for a new thought.
-- When segments were left out between two lines, prefer to change camera there if it also suits what is said: it hides the jump.
-- Stay on one shot through one thought. Never change in the middle of a story beat, for variety, or on a rhythm. A short or even-toned answer can stay on A from start to end: then return only the opening A.
-
 # Always
-- SENSITIVE TOPICS: if the answer talks about suicide or self-harm, never cut away the part that makes it safe or responsible, and put a help line in the caption (988 in the US).
+- SENSITIVE TOPICS: if the answer talks about suicide or self-harm, never cut away the part that makes it safe or responsible, and put a help line in the caption (988 in the US). Never keep a line that names or describes a way to die or to hurt oneself: leave it out, or use another take.
 
 # Score each reel (0-100, plus hook/flow/value out of 10). "hook" = how hard the first 2 seconds stop a stranger; "value" = how likely they are to watch to the end and share.
 
@@ -338,7 +330,6 @@ Return exactly ONE handle. Use istv-operationceo ONLY for a military/armed-force
       "segment_ids": [0,1],
       "trims": [{"segment_id": 0, "remove": ""}],
       "tighten_after": [],
-      "camera": [{"from_segment_id": 0, "camera": "A", "why": ""}],
       "first_segment_id": 0, "last_segment_id": 1,
       "first_word": "", "last_word": "",
       "title": "", "caption": "", "seo_title": "",
@@ -481,7 +472,7 @@ def analyze_with_claude(
         if viral_reels:
             for reel, row in zip(out, sel.get("reels") or []):
                 reel["question_id"] = _safe_int(row.get("question_id"))
-                for field in ("trims", "tighten_after", "camera"):
+                for field in ("trims", "tighten_after"):
                     reel[field] = row.get(field) or []
             out = viral.one_reel_per_question(out)
         out.sort(key=lambda r: int(r.get("rank") or r.get("id") or 999))
@@ -500,8 +491,9 @@ def analyze_with_claude(
                 if q and not q["skip_reason"]:
                     q["skip_reason"] = str(row.get("skip_reason") or "").strip()
 
-        reels = [r for r in reels if r.get("question_id") in by_id]
         _take_reasons(selection)
+        # A question with a reason to skip it never becomes a reel, whatever came back.
+        reels = [r for r in reels if r.get("question_id") in by_id and not by_id[r["question_id"]]["skip_reason"]]
         missing = viral.unanswered(questions, reels)
         if missing:
             _log(progress_cb, f"Viral reels: {len(missing)} of {len(questions)} questions came back with no reel and no reason, asking for those...")
@@ -509,6 +501,7 @@ def analyze_with_claude(
             more = _select("\n\nEvery other question is done. Make a reel, or give a skip_reason, ONLY for these ids: " + ", ".join(str(i) for i in sorted(wanted)), "Reel selection (missing questions)")
             reels += [r for r in _reels_of(more) if r.get("question_id") in wanted]
             _take_reasons(more)
+            reels = [r for r in reels if not by_id[r["question_id"]]["skip_reason"]]
         reels.sort(key=lambda r: -_float_safe(r.get("score")))
 
     if len(subjects) == 2:
@@ -565,12 +558,25 @@ def analyze_with_claude(
                 reel = by_question.get(_safe_int(fix.get("question_id"))) if isinstance(fix, dict) else None
                 if reel is None or not fix.get("segment_ids"):
                     continue
-                redo = {**reel, **{k: [] for k in ("trims", "tighten_after", "camera")}, **viral.edit_of(fix)}
+                redo = {**reel, **{k: [] for k in ("trims", "tighten_after")}, **viral.edit_of(fix)}
                 redo["edit"] = viral.edit_of(redo)
                 if _cut(redo):
                     reel.update(redo)
         except Exception as exc:  # the reels are already good to use: never lose them here
             _log(progress_cb, f"Viral reels: the last check could not run ({exc}); the reels are kept as they were")
+        _log(progress_cb, "Viral reels: choosing the moments for Cam B...")
+        try:
+            angles = _ask(viral.CAMERA_PROMPT, viral.review_text(reels, questions), "Camera angles")
+            by_question = {r["question_id"]: r for r in reels}
+            for row in angles.get("reels") or []:
+                reel = by_question.get(_safe_int(row.get("question_id"))) if isinstance(row, dict) else None
+                if reel is not None and row.get("b_shots"):
+                    # Cut again from the same instructions, now with the shots.
+                    redo = {**reel, "trims": [], "tighten_after": [], **viral.edit_of(reel["edit"]), "b_shots": row["b_shots"]}
+                    if _cut(redo):
+                        reel.update(redo)
+        except Exception as exc:  # no angles is a reel on Cam A, not a lost reel
+            _log(progress_cb, f"Viral reels: the camera choice could not run ({exc}); the reels stay on Cam A")
         analysis["reels"] = reels
         _log(progress_cb, f"Viral reels: {len(analysis['reels'])} reels from {len(questions)} questions")
         # Renumber: a reel's number is its ID in the label and the question document.
