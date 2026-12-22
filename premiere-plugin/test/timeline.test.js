@@ -182,3 +182,99 @@ test("a clip with a speed change is skipped rather than placed at the wrong spee
   assert.equal(out.video.some((p) => p.name === "slowmo.mov"), false);
   assert.deepEqual(out.skipped.filter((s) => s.kind === "video"), [{ kind: "video", track: "V2", name: "slowmo.mov", reason: "has a speed change" }]);
 });
+
+// ── viral reels: two cameras ───────────────────────────────────────────────────
+
+const TWO_CAMS = timeline.normalizeLayout({
+  id: "s", name: "Rapid fire", durationSec: 1200,
+  videoTracks: [
+    { index: 0, clips: [clip("/m/ST3_CAM_A_9882.MP4", 0, 1200, 5, { index: 0 })] },
+    { index: 1, clips: [clip("/m/ST3_CAM_B_9881.MP4", 0, 1200, 9, { index: 0 })] },
+    { index: 2, clips: [clip("/m/logo.png", 100, 110, 0, { index: 0 })] },
+  ],
+  audioTracks: [
+    { index: 0, clips: [clip("/m/ST3_CAM_A_9882.MP4", 0, 1200, 5, { index: 0 })] },
+    { index: 1, clips: [clip("/m/ST3_CAM_B_9881.MP4", 0, 1200, 9, { index: 0 })] },
+    { index: 2, clips: [clip("/m/mix.wav", 0, 1200, 0, { index: 0 })] },
+    { index: 3, clips: [clip("/m/music.wav", 0, 1200, 0, { index: 0 })] },
+  ],
+});
+// A sentence every 4 seconds: seven words, then a full stop and a short breath.
+const TALK = Array.from({ length: 2400 }, (_, i) => ({ word: i % 8 === 7 ? "end." : "word", start: i * 0.5, end: i * 0.5 + 0.4 }));
+const len = (p) => p.reduce((t, s) => t + s.endSec - s.startSec, 0);
+
+test("two synced cameras are recognised; B-roll and a single camera are not", () => {
+  assert.deepEqual(timeline.cameraTracks(TWO_CAMS), [0, 1]);
+  assert.deepEqual(timeline.cameraTracks(SESSION), []);
+  const flipped = timeline.normalizeLayout({ videoTracks: [
+    { index: 0, clips: [clip("/m/CAM_B_1.MP4", 0, 1200)] }, { index: 1, clips: [clip("/m/CAM_A_1.MP4", 0, 1200)] } ], audioTracks: [] });
+  assert.deepEqual(timeline.cameraTracks(flipped), [1, 0], "Cam A leads even when it is on V2");
+});
+
+test("cameras switch at sentence ends, hold each shot, and keep the reel's length", () => {
+  const plan = timeline.cameraPlan([{ startSec: 100, endSec: 160 }], TALK, [0, 1], TWO_CAMS);
+  assert.equal(plan[0].camera, 0, "opens on Cam A");
+  assert.ok(plan.length >= 4 && plan.length <= 9, "a minute has a few switches, not many: " + plan.length);
+  assert.ok(Math.abs(len(plan) - 60) < 0.001);
+  plan.forEach((s, i) => {
+    assert.ok(s.endSec - s.startSec >= 3.5, "no flash shots");
+    if (i) assert.notEqual(s.camera, plan[i - 1].camera);
+    if (i) assert.ok(TALK.some((w) => w.word === "end." && s.startSec > w.end - 0.001 && s.startSec < w.end + 0.11), "never mid-sentence");
+  });
+});
+
+test("a short reel stays on Cam A, and a join is hidden by a switch", () => {
+  assert.deepEqual(timeline.cameraPlan([{ startSec: 100, endSec: 109 }], TALK, [0, 1], TWO_CAMS).map((s) => s.camera), [0]);
+  const plan = timeline.cameraPlan([{ startSec: 100, endSec: 106 }, { startSec: 130, endSec: 136 }], TALK, [0, 1], TWO_CAMS);
+  assert.deepEqual(plan, [{ startSec: 100, endSec: 106, camera: 0 }, { startSec: 130, endSec: 136, camera: 1 }]);
+});
+
+test("a camera that was not rolling is never shown", () => {
+  const late = timeline.normalizeLayout({ videoTracks: [
+    { index: 0, clips: [clip("/m/CAM_A.MP4", 0, 1200)] }, { index: 1, clips: [clip("/m/CAM_B.MP4", 200, 1200)] } ], audioTracks: [] });
+  assert.ok(timeline.cameraPlan([{ startSec: 100, endSec: 160 }], TALK, [0, 1], late).every((s) => s.camera === 0));
+});
+
+test("the main camera runs underneath, the second is laid only when shown, and the voice plays once", () => {
+  const spans = [{ startSec: 100, endSec: 106 }, { startSec: 130, endSec: 136 }];
+  const plan = timeline.cameraPlan(spans, TALK, [0, 1], TWO_CAMS);
+  const only = timeline.multicamPieces(spans, plan, [0, 1], TWO_CAMS, { audioTrackIndex: 2, wholeEdit: false });
+  assert.deepEqual(only.video.map((p) => [p.track, p.atSec, p.srcInSec, p.srcOutSec]), [[0, 0, 105, 111], [0, 6, 135, 141], [1, 6, 139, 145]]);
+  assert.deepEqual([...new Set(only.audio.map((p) => p.track))], [2]);
+  const whole = timeline.multicamPieces(spans, plan, [0, 1], TWO_CAMS, { audioTrackIndex: 2, wholeEdit: true });
+  assert.deepEqual([...new Set(whole.audio.map((p) => p.track))], [2, 3], "music comes along, camera scratch sound does not");
+  assert.ok(whole.video.some((p) => p.track === 2), "so do titles");
+});
+
+test("every viral cut sits on a whole frame, at any frame rate, with no gap or overlap", () => {
+  assert.equal(timeline.exactFps(23.976), 24000 / 1001);
+  assert.equal(timeline.exactFps(29.97), 30000 / 1001);
+  assert.equal(timeline.exactFps(25), 25);
+  assert.equal(timeline.exactFps(24), 24);
+  assert.equal(timeline.exactFps(0), 0);
+  // How far inside its frame a time sits, in frames: must never be just before a boundary.
+  const inside = (t, f) => t * f - Math.floor(t * f);
+  [23.976, 24, 25, 29.97, 30, 50, 59.94].forEach((rate) => {
+    const f = timeline.exactFps(rate);
+    // Late in a long recording, where a rounded 23.976 would already have drifted.
+    const cams = timeline.normalizeLayout({
+      videoTracks: [0, 1].map((i) => ({ index: i, clips: [clip(`/m/CAM_${"AB"[i]}.MP4`, 0, 7200, 0, { index: 0 })] })),
+      audioTracks: [{ index: 0, clips: [clip("/m/mix.wav", 0, 7200, 0, { index: 0 })] }],
+    });
+    const words = Array.from({ length: 400 }, (_, i) => ({ word: i % 8 === 7 ? "end." : "w", start: 6900 + i * 0.503, end: 6900 + i * 0.503 + 0.4 }));
+    const spans = timeline.snapSpans([{ startSec: 6950.1234, endSec: 6990.7777 }, { startSec: 6901.0101, endSec: 6920.4567 }], rate);
+    const plan = timeline.cameraPlan(spans, words, [0, 1], cams, rate);
+    assert.ok(plan.length > 3);
+    const out = timeline.multicamPieces(spans, plan, [0, 1], cams, { audioTrackIndex: 0, wholeEdit: false, fps: rate });
+    const frame = (t) => Math.floor(t * f + 1e-6);
+    out.video.concat(out.audio).forEach((p) => {
+      [p.atSec, p.srcInSec, p.srcOutSec].filter((t) => t > 0).forEach((t) => assert.ok(inside(t, f) < 0.12, `${rate}: ${t}`));
+    });
+    const main = out.video.filter((p) => p.track === 0);
+    let at = 0;
+    main.forEach((p) => {
+      assert.equal(frame(p.atSec), at, rate + ": the next piece starts on the frame where the last one ended");
+      at += frame(p.srcOutSec) - frame(p.srcInSec);
+    });
+  });
+});

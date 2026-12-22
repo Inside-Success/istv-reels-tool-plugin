@@ -299,18 +299,24 @@ often produces valid JSON on a same-prompt retry.
 
 ---
 
-### 4d. Viral Reels (`VIRAL_REELS_PROMPT`)
+### 4d. Viral Reels (`VIRAL_REELS_PROMPT`, `src/viral_reels.py`)
 
-When a request carries `viral_reels: true` (the panel's **Viral reels** button,
-or `--viral-reels` on the CLI), `select_reels()` uses `VIRAL_REELS_PROMPT`
-instead of `ANALYZER_PROMPT`. It is for a Viral Reels Shoot, not the feature
-documentary: a rapid-fire Q&A with retakes. One reel per answered question, best
-take of each line only, up to `num_reels` (capped at `VIRAL_MAX_REELS = 30`,
-not forced to 3/5/10/12). The one-speaker section is copied from
-`ANALYZER_PROMPT`, so the two-person rewrite still applies. The V2 addendum is
-not added. In `cutter.py`, `build_reel_cut_sheet(..., viral_reels=True)` skips
-the head extension, gap bridges, tail extension and word-level continuation,
-since the segments next to a good take are usually the bad takes.
+Only for `viral_reels: true` (the panel's **Viral reels** button, or `--viral-reels`
+on the CLI). It is for a Viral Reels Shoot: a rapid-fire Q&A with retakes.
+
+1. **Questions.** Claude reads the whole transcript and returns `questions`: each
+   question asked, a short label, and the segment range of every take.
+2. **One reel per question**, from its best take, kept whole. There is no target
+   length. `one_reel_per_question()` enforces the first part.
+3. **Cuts** come from `cut_reel()`, not `cutter.py`. It drops picks from another
+   question, removes the exact words listed in `trims`, strips filler openings and a
+   stray closing "Okay", and tightens silences over 1.0s. It never caps or pads.
+   `review_notes` carries what an editor should check.
+
+The panel (`js/viralDoc.js`, `js/timeline.js`) names each reel
+`VRL-<id>-<client>-<question>` (60 characters at most), saves a question document in
+`ISTV_Viral_Reels` next to the footage, and switches between two camera tracks at
+sentence ends and joins (`cameraPlan()`).
 
 ## 5. Cut-boundary math (`src/cutter.py`)
 

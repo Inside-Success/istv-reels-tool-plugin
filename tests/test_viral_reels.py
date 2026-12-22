@@ -5,11 +5,12 @@ No network: the Claude calls are replaced with fakes that return chosen segment 
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import unittest
 from contextlib import contextmanager
 
-from src import analyzer
+from src import analyzer, viral_reels
 from src.cutter import build_reel_cut_sheet
 from src.transcript_segments import build_sentence_segments
 
@@ -79,8 +80,10 @@ class Prompt(unittest.TestCase):
     def test_viral_reels_uses_its_own_prompt_not_the_documentary_one(self):
         system = self._system(viral_reels=True, num_reels=25, main_speaker_id=SPEAKER)
         self.assertIn("Viral Reels Shoot", system)
-        self.assertIn("# One answer = one reel", system)
-        self.assertIn("# GOOD TAKES ONLY (hard rule)", system)
+        self.assertIn("# STEP 1: find every question", system)
+        self.assertIn("STAY INSIDE THE QUESTION (hard rule)", system)
+        self.assertIn("There is no target length", system)
+        self.assertNotIn("sweet spot", system)
         self.assertIn("# ONE SPEAKER ONLY (hard rule)", system)
         self.assertIn("Make up to 25 reels", system, "the viral count is not forced to 3/5/10/12")
         self.assertNotIn("BRAND STORY REELS", system)
@@ -94,7 +97,7 @@ class Prompt(unittest.TestCase):
         system = self._system()
         self.assertIn("BRAND STORY REELS", system)
         self.assertNotIn("Viral Reels Shoot", system)
-        self.assertNotIn("GOOD TAKES", system)
+        self.assertNotIn("STEP 1: find every question", system)
 
     def test_works_with_two_person_mode(self):
         system = self._system(subject_speakers=[0, 1], viral_reels=True)
@@ -155,6 +158,107 @@ class AnalyzeEndToEnd(unittest.TestCase):
         analysis, fake = self._run(self._answer([3, 4, 6]))
         self.assertNotIn("Viral Reels Shoot", fake.calls[0]["system"])
         self.assertNotIn("viral_reels", analysis)
+
+
+# ── src/viral_reels.py ─────────────────────────────────────────────────────────
+
+def _talk(*lines):
+    """(speaker, text, pause after) lines -> words with times. 0.3s a word, 0.35s apart."""
+    words, t = [], 0.0
+    for speaker, text, pause in lines:
+        for token in text.split():
+            words.append({"index": len(words), "word": token, "start": round(t, 2), "end": round(t + 0.3, 2), "speaker": speaker})
+            t += 0.35
+        t += pause
+    return words, build_sentence_segments(words, t)
+
+
+def _cut(words, segments, ids, questions=(), **reel):
+    reel = {"segment_ids": list(ids), "order_mode": "chronological", **reel}
+    ok = viral_reels.cut_reel(reel, words, segments, viral_reels.normalize_questions(list(questions)), allowed_speakers={0})
+    return reel if ok else None
+
+
+class ViralCuts(unittest.TestCase):
+    def test_long_answer_is_kept_whole(self):
+        # 40 different sentences, about 2:50: far over the documentary cap of 80s.
+        words, segs = _talk(*[(0, " ".join(hashlib.md5(f"{n}-{k}".encode()).hexdigest()[:6] for k in range(9)) + f" end{n}.", 0.7) for n in range(40)])
+        reel = _cut(words, segs, range(len(segs)))
+        self.assertEqual(reel["segment_ids"], list(range(len(segs))))
+        self.assertGreater(reel["duration_seconds"], 150)
+        self.assertTrue(reel["transcript_excerpt"].endswith("end39."))
+        self.assertTrue(any("Long answer" in n for n in reel["review_notes"]))
+
+    def test_short_answer_is_not_padded(self):
+        words, segs = _talk((0, "It is survival and not laziness.", 1.0), (0, "Sorry let me try that again.", 1.0))
+        self.assertLess(_cut(words, segs, [0])["duration_seconds"], 3)
+
+    def test_filler_opening_and_stray_okay_are_trimmed(self):
+        words, segs = _talk((0, "Okay, so with, with depression you become a great actor. Okay.", 1.0))
+        self.assertEqual(_cut(words, segs, [0])["transcript_excerpt"], "with depression you become a great actor.")
+
+    def test_real_openings_and_endings_survive(self):
+        for line in ("So many people hide it at work.", "Right now the answer is 988.", "Some days I am not okay."):
+            words, segs = _talk((0, line, 1.0))
+            self.assertEqual(_cut(words, segs, [0])["transcript_excerpt"], line)
+
+    def test_marked_words_are_removed_and_bad_instructions_ignored(self):
+        words, segs = _talk((0, "Um, basically the quick answer to that is if you break an arm you put it in a cast.", 1.0))
+        good = _cut(words, segs, [0], trims=[{"segment_id": 0, "remove": "um basically the quick answer to that is"}])
+        self.assertEqual(good["transcript_excerpt"], "if you break an arm you put it in a cast.")
+        bad = _cut(words, segs, [0], trims=[{"segment_id": 0, "remove": "words he never said"}, {"segment_id": 9, "remove": "arm"}, "junk"])
+        self.assertTrue(bad["transcript_excerpt"].startswith("the quick answer"))
+
+    def test_middle_trim_never_plays_the_removed_words(self):
+        words, segs = _talk((0, "Give them time I mean wait give them space to heal.", 1.0))
+        reel = _cut(words, segs, [0], trims=[{"segment_id": 0, "remove": "I mean wait give them"}])
+        for w in words[3:8]:
+            mid = (w["start"] + w["end"]) / 2
+            self.assertFalse(any(r["start_time_seconds"] < mid < r["end_time_seconds"] for r in reel["editor_cut_sheet"]), w["word"])
+
+    def test_lines_from_another_question_are_dropped(self):
+        words, segs = _talk(
+            (1, "Should I ask again?", 1.0), (0, "The person knows what they need to heal.", 1.0),
+            (1, "How far do you push?", 1.0), (0, "Get them out when they are ready to go.", 1.0),
+        )
+        questions = [
+            {"id": 1, "question": "Should I ask again?", "label": "Should I ask again", "takes": [{"first_segment_id": 1, "last_segment_id": 1}]},
+            {"id": 2, "question": "How far do you push?", "takes": [{"first_segment_id": 3, "last_segment_id": 3}]},
+        ]
+        reel = _cut(words, segs, [1, 3], questions, question_id=1)
+        self.assertEqual(reel["segment_ids"], [1])
+        self.assertEqual(reel["question"], "Should I ask again?")
+        self.assertEqual(reel["question_label"], "Should I ask again")
+        self.assertTrue(reel["review_notes"])
+
+    def test_two_far_apart_takes_of_the_same_question_may_join(self):
+        words, segs = _talk((0, "First take of this answer here.", 1200.0), (0, "Second take finishes the same answer.", 1.0))
+        questions = [{"id": 1, "question": "Q", "takes": [{"first_segment_id": 0, "last_segment_id": 0}, {"first_segment_id": 1, "last_segment_id": 1}]}]
+        self.assertEqual(_cut(words, segs, [0, 1], questions, question_id=1)["segment_ids"], [0, 1])
+        # With no question to tie them to, minutes-apart pieces are not joined.
+        self.assertEqual(len(_cut(words, segs, [0, 1])["segment_ids"]), 1)
+
+    def test_long_silence_is_tightened_without_losing_words(self):
+        words, segs = _talk((0, "The laugh was real for me.", 2.5), (0, "But so was the depression.", 1.0))
+        reel = _cut(words, segs, [0, 1])
+        self.assertEqual(len(reel["editor_cut_sheet"]), 2)
+        self.assertLess(reel["duration_seconds"], words[-1]["end"] - 1.5)
+        self.assertEqual(len(reel["transcript_excerpt"].split()), len(words))
+
+    def test_hook_pull_keeps_the_playback_order(self):
+        words, segs = _talk((0, "The setup comes first in the room.", 1.0), (0, "The strongest line comes last.", 1.0))
+        reel = _cut(words, segs, [1, 0], order_mode="hook_pull")
+        starts = [r["start_time_seconds"] for r in sorted(reel["editor_cut_sheet"], key=lambda r: r["order"])]
+        self.assertGreater(starts[0], starts[1])
+
+    def test_suicide_without_a_help_line_is_flagged(self):
+        words, segs = _talk((0, "They go home that evening and take their life.", 1.0), (0, "If you feel suicidal call 988 right now.", 1.0))
+        self.assertTrue(any("988" in n for n in _cut(words, segs, [0])["review_notes"]))
+        self.assertEqual(_cut(words, segs, [1])["review_notes"], [])
+
+    def test_one_reel_per_question(self):
+        reels = [{"n": 1, "question_id": 5, "score": 70}, {"n": 2, "question_id": 5, "score": 90}, {"n": 3, "question_id": None}]
+        self.assertEqual([r["n"] for r in viral_reels.one_reel_per_question(reels)], [2, 3])
 
 
 if __name__ == "__main__":

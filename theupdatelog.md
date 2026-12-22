@@ -6,6 +6,27 @@ each session instead of editing old ones.
 
 ---
 
+## 2026-12-23 — Viral reels: questions, labels, answer-length cuts, Cam A/B
+
+Only the **Viral reels** button changes. **Generate the reels** is the same.
+
+- Questions are detected from the transcript. One reel per question, and a reel can
+  only use lines from its own question.
+- The answer decides the length: no target, no cap, no padding.
+- Filler openings, false starts and silences over 1 second are cut, on words.
+- Reels are named `VRL-07-Client-Question` (60 characters at most), and a Word
+  document lists each reel with its question.
+- With synced Cam A and Cam B on separate video tracks, reels switch between them at
+  sentence ends and joins. The voice comes only from the chosen audio track.
+- A hook pulled from later in the answer now plays first (it was re-sorted by time).
+- Up to 30 reels (the panel stopped at 20).
+- Every cut and camera switch sits on a whole frame at the footage's own rate (23.976,
+  25, 29.97...). If Cam A and Cam B have different rates, the panel says so.
+- Reels that mention suicide or self-harm with no help line are flagged.
+- Deploy the backend first, then the panel. Not yet run on real footage in Premiere.
+
+---
+
 ## 2026-12-21 — Viral reels button (Viral Reels Shoot)
 
 - New **Viral reels** button under **Generate the reels** in the panel, for a

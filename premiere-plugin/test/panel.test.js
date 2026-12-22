@@ -89,19 +89,20 @@ function sequence(id, name, durationSec, video, audio, log) {
     getSettings: () => ({}), setSettings: () => {}, markers: { createMarker: () => ({}) }, projectItem: { moveBin: () => {} },
   };
 }
-function makeHost({ withBroll = false } = {}) {
+function makeHost({ withBroll = false, withCamB = false } = {}) {
   const log = [];
   const cam1 = item("camA_01.mov", "/m/camA_01.mov");
   const cam2 = item("camA_02.mov", "/m/camA_02.mov");
   const rec = item("recorder.wav", "/m/recorder.wav");
   const broll = item("broll.mov", "/m/broll.mov");
+  const camB = item("camB_01.mov", "/m/camB_01.mov");
   const session = sequence("seq-1", "Maya Interview", 3600,
-    [[clip(cam1, 0, 1800, 10), clip(cam2, 1800, 3600, 0)], withBroll ? [clip(broll, 1797, 1801, 20)] : []],
+    [[clip(cam1, 0, 1800, 10), clip(cam2, 1800, 3600, 0)], withCamB ? [clip(camB, 0, 3600, 3)] : withBroll ? [clip(broll, 1797, 1801, 20)] : []],
     [[clip(cam1, 0, 1800, 10), clip(cam2, 1800, 3600, 0)], [clip(rec, 0, 3600, 42.5)], []], log);
   const oldReel = sequence("seq-2", "Reel 01 - Old", 30, [[]], [[]], log);
   const sequences = [session, oldReel];
   const project = {
-    rootItem: { children: coll([cam1, cam2, rec, broll], "numItems"), createBin: (name) => ({ name, type: 2, children: coll([], "numItems"), moveBin() {} }) },
+    rootItem: { children: coll([cam1, cam2, rec, broll, camB], "numItems"), createBin: (name) => ({ name, type: 2, children: coll([], "numItems"), moveBin() {} }) },
     sequences: coll(sequences, "numSequences"),
     activeSequence: session,
     importFiles() {},
@@ -160,8 +161,8 @@ function makeElement(tagName) {
   return el;
 }
 
-function bootPanel({ withoutSequenceApi = false, withBroll = false, selectAnswer = () => ANALYSIS } = {}) {
-  const host = makeHost({ withBroll });
+function bootPanel({ withoutSequenceApi = false, withBroll = false, withCamB = false, selectAnswer = () => ANALYSIS } = {}) {
+  const host = makeHost({ withBroll, withCamB });
   if (withoutSequenceApi) {
     // An older host script / Premiere build with no way to list sequences.
     delete host.sandbox.ISTV.listSequences;
@@ -365,4 +366,53 @@ test("Viral reels warns when the backend has not been updated for it", async () 
   await panel.el("viralBtn").listeners.click();
   await settle();
   assert.match(panel.el("toast").textContent, /backend has not been updated for Viral reels/);
+});
+
+test("viral reels: labelled, in playback order, switching cameras, with the question document saved", async () => {
+  // Two takes: the hook comes from later in the recording (10s), the rest from earlier (12s).
+  const viral = {
+    viral_reels: true,
+    questions: [{ id: 1, question: "Who checks on him?" }, { id: 2, question: "What makes you laugh?" }],
+    reels: [{
+      id: 1, rank: 1, title: "t", question_id: 1, question: "Who checks on him?", question_label: "Who checks on him", hashtags: [],
+      review_notes: ["Add 988."],
+      editor_cut_sheet: [
+        { order: 1, start_time_seconds: 900, end_time_seconds: 910, role: "HOOK" },
+        { order: 2, start_time_seconds: 700, end_time_seconds: 712, role: "PAYOFF" },
+      ],
+      timestamped_words: [{ word: "Hook.", time: 901, start: 901, end: 902 }, { word: "Rest.", time: 701, start: 701, end: 702 }],
+    }],
+  };
+  const panel = bootPanel({ withCamB: true, selectAnswer: (opts) => (opts.viralReels ? viral : ANALYSIS) });
+  await panel.ready();
+  await settle();
+  const file = path.join(SANDBOX, "viral-build.json");
+  fs.writeFileSync(file, JSON.stringify(TRANSCRIPT));
+  panel.el("transcriptMode").value = "file";
+  panel.el("transcriptMode").listeners.change();
+  panel.el("transcriptFileInput").listeners.change({ target: { files: [{ path: file }], value: "x" } });
+  panel.el("speaker").value = "Don Legun";
+
+  // Keep the document out of the fake footage folder.
+  const real = { mkdirSync: fs.mkdirSync, writeFileSync: fs.writeFileSync };
+  const saved = {};
+  fs.mkdirSync = (p, o) => (String(p).includes("ISTV_Viral_Reels") ? undefined : real.mkdirSync(p, o));
+  fs.writeFileSync = (p, d, o) => { if (String(p).includes("ISTV_Viral_Reels")) saved[path.basename(p)] = d; else real.writeFileSync(p, d, o); };
+  try {
+    await panel.el("viralBtn").listeners.click();
+    await settle();
+  } finally {
+    Object.assign(fs, real);
+  }
+  const doc = saved["Don Legun - Viral Reels Questions.docx"].toString("utf8");
+  ["VRL-01-Don Legun-Who checks on him", "Who checks on him?", "What makes you laugh?", "Add 988."].forEach((t) => assert.ok(doc.includes(t), t));
+
+  panel.host.log.length = 0;
+  await panel.el("buildAllBtn").listeners.click();
+  await settle();
+  assert.equal(panel.host.project.activeSequence.name, "VRL-01-Don Legun-Who checks on him");
+  const placedOn = (label) => panel.host.log.filter((e) => e.track === label && e.how === "overwrite")
+    .map((e) => [e.file, ...[e.at, e.in, e.out].map((n) => Math.round(n * 100) / 100)]);
+  assert.deepEqual(placedOn("V1"), [["/m/camA_01.mov", 0, 910, 920], ["/m/camA_01.mov", 10, 710, 722]], "the later hook plays first");
+  assert.deepEqual(placedOn("V2"), [["/m/camB_01.mov", 10, 703, 715]], "Cam B covers the join");
 });

@@ -429,6 +429,7 @@ ISTV = (function () {
   }
 
   function reelSequenceName(reel) {
+    if (reel.label) return sanitize(reel.label); // viral reels: VRL-07-Client-Question
     return "Reel " + padNum(reel.index || reel.id || 1) + " - " + sanitize(reel.title || "Reel");
   }
 

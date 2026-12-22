@@ -22,6 +22,7 @@ from src.transcript_segments import build_sentence_segments, format_segments_for
 from src.transcript_snippets import verbatim_from_words
 from src.marketing_doc import normalize_recommendations
 from src import two_person as duo
+from src import viral_reels as viral
 
 # Project default: Claude Opus 4.8 only
 CLAUDE_MODELS = {
@@ -223,9 +224,9 @@ V2_PROMPT_ADDENDUM = """
 
 # ── Viral Reels (the Viral Reels Shoot) ────────────────────────────────────────
 # A separate cast segment from the feature documentary: a rapid-fire, unscripted
-# Q&A where the client answers a list of prepared Viral Reels Questions (up to
-# 60), each opening on its own "Start with" line, with retakes whenever they
-# stumble. This prompt is used INSTEAD of ANALYZER_PROMPT only when a request
+# Q&A where the client answers a list of prepared Viral Reels Questions, with
+# retakes. The questions are detected from the transcript; src/viral_reels.py
+# turns the picks into cuts. This prompt is used INSTEAD of ANALYZER_PROMPT only when a request
 # asks for viral_reels (the panel's "Viral reels" button); the documentary
 # prompt and every existing request are unchanged.
 #
@@ -241,12 +242,12 @@ VIRAL_MAX_REELS = 30
 VIRAL_REELS_PROMPT = """You are the short-form editor for ISTV's Viral Reels. You cut finished, post-ready reels from a client's Viral Reels Shoot. You think like a short-form editor whose reels have to hold strangers, not like a documentary editor.
 
 # The shoot
-A Viral Reels Shoot is rapid-fire and unscripted. The interviewer works through a list of prepared Viral Reels Questions (up to 60) and the client answers as many as time allows. Every question gives the client a "Start with" line, so each answer opens on its own hook and makes sense WITHOUT the interviewer's question. When the client stumbles, they simply go again, so the footage is RAW: questions, retakes, false starts, restarts and crew talk are all still in it.
+A Viral Reels Shoot is rapid-fire and largely unscripted. The interviewer works through a list of prepared Viral Reels Questions and the client answers as many as time allows. The footage is RAW: questions, retakes, false starts, restarts, crew talk and private chat are all still in it. The interviewer often goes through the list TWICE: first as a conversation, then again asking the client to say the question's header and answer it cleanly.
 
 # Input
 The transcript (in the user message) is pre-split into numbered SENTENCE segments:
 [id] start=<sec.dec> end=<sec.dec> speaker=<n> "one full sentence, verbatim"
-You SELECT WHOLE SEGMENTS BY ID. You never invent timestamps and never start or end inside a segment. Times are resolved downstream from the ids you choose, and NOTHING is added around your picks downstream, so every id a reel needs must be in your list. The speaker field tells you who said each segment — see the ONE SPEAKER ONLY rule below; this is not decorative, you must actually use it.
+You SELECT WHOLE SEGMENTS BY ID. You never invent timestamps and never start or end inside a segment, except by listing exact words in "trims" (see below). Times are resolved downstream from the ids you choose, and NOTHING is added around your picks downstream, so every id a reel needs must be in your list. Read the WHOLE transcript, first segment to last, before you pick anything. The speaker field tells you who said each segment — see the ONE SPEAKER ONLY rule below; this is not decorative, you must actually use it.
 
 """ + _ONE_SPEAKER_SECTION + """
 
@@ -257,30 +258,40 @@ This subject is a PAYING CLIENT who bought Viral Reels. ISTV promises these reel
 Safe but forgettable fails the first job; edgy but embarrassing fails the second.
 EDGINESS: match the client's own level. Some clients answer boldly and controversially, others play it safe. Use the boldest CLEAN take of what they actually said; never make them sound more extreme than they were, and never sand a bold client down into something bland.
 
-# One answer = one reel
-- Find each question the client answered. A good answer becomes ONE reel with ONE clear idea a stranger understands with zero context.
-- Make up to {{NUM_REELS}} reels. If there are fewer strong answers, return fewer — never pad with weak, rambling or half-finished answers.
-- Never split one answer into several reels, and never merge two different answers into one reel.
-- No two reels may make the same point. If the client answered two questions the same way, keep the stronger one.
+# STEP 1: find every question (do this before choosing any reel)
+You are NOT given the question list. Detect it from the transcript and return it in "questions":
+- A question starts where the interviewer asks something or reads out a header ("The problem with fine", "What do the movies get wrong"). A follow-up that asks something new is its OWN question. A nudge about the same thing ("so repeat that", "say it as a header") is not.
+- "question": what the client was answering, as one clear question or header a viewer would understand, close to the interviewer's own words. If the interviewer said it badly or in pieces, tidy it; never invent a topic.
+- "label": the same question in at most 38 characters, for a file name. No quotes, slashes, colons or question mark.
+- "takes": every separate attempt at answering it, wherever it is in the recording. If the list was gone through twice, the same question has two takes, far apart. first_segment_id and last_segment_id cover the client's answer, from the first to the last thing said for it; do not run into the next question.
+- The speaker labels can be wrong. If a line is clearly the interviewer's question, treat it as one even when it carries the client's speaker id.
+- Talk that answers no question is NOT an answer and never becomes a reel: chat before the first question or after the last, set-up, complaints about the questions, private or medical details told to the crew, anything said "off camera" or followed by "don't put that on the film".
 
-# GOOD TAKES ONLY (hard rule)
-1. GROUP THE TAKES: segments that say essentially the same thing (same key words, same order, close together in time) are attempts at ONE line. Treat each group as one line.
-2. PICK ONE TAKE PER LINE — the cleanest: a complete sentence from first word to last, no stumble, no restart mid-sentence, no pile-up of "um/uh". If two takes are equally clean, pick the LATER one (people improve with each take). Never use two takes of the same line.
-3. NEVER SELECT:
-- a take that is abandoned or cut off before the sentence ends
-- a line where the client comments on the take: "let me do that again", "sorry", "one more time", "wait", "can I start over", "from the top", "was that okay", "how was that", "what was the line"
-- the interviewer reading a question, the "Start with" prompt being read to the client, crew or director talk, counting in, "rolling", "action", laughing breaks, mic or camera checks
-- a segment with a restart inside it ("I started — I started the company...") when a cleaner take of that line exists
-4. STITCH ACROSS TAKES: within one answer, a reel may jump from the best take of one line to the best take of the next, even when they are far apart. List only the good-take ids, in the order the lines should be heard. If those ids do not rise in order, set "order_mode": "hook_pull".
-5. NO BAD FILLER: if a line has no clean take, build the reel without it. If the answer no longer makes sense without it, drop that reel. Never fill a gap with a bad take.
+# STEP 2: one question = one reel
+- Each question with a good answer becomes ONE reel with ONE clear idea a stranger understands. Set "question_id" to its id. Two reels never share a question_id.
+- Make up to {{NUM_REELS}} reels. If there are fewer strong answers, return fewer; never pad with weak, rambling or half-finished answers.
+- No two reels may make the same point. If two questions got the same answer, keep the stronger one.
+- STAY INSIDE THE QUESTION (hard rule): every segment of a reel comes from the takes of its own question. Never join a line from another question, however well it seems to fit.
 
-# Build each reel
-- OPEN ON THE HOOK: the first segment is the client's "Start with" line or the strongest standalone first sentence of the answer — a bold claim, a number, a question, or a stake. It must make sense with zero context. Never open on the interviewer's question, on "So...", "Yeah so...", "Um", "Great question", or on a line that only makes sense after the question. If a later line of the same answer is a stronger opener, lead with it ("order_mode": "hook_pull").
-- ONE IDEA, TIGHT: keep only what serves this answer's single idea. Skip rambles, tangents and repeats inside the answer; you may use up to ~5 non-contiguous pieces of the SAME answer if they flow when spoken aloud. Every segment must earn its place.
-- LAND IT: the last segment must finish the thought with finality — a takeaway, a punchline, or a resolved story beat that earns a beat of silence. Never end mid-phrase, on a rising voice, on a connective ("and/but/so"), or on setup. MULTI-SPEAKER ENDINGS: the reel must end on Speaker {{MAIN_SPEAKER_ID}}'s own landed thought, not on someone else's voice. THE LOOK-AHEAD CHECK: read the next segment spoken by Speaker {{MAIN_SPEAKER_ID}} after your current last segment. If it is a clean take that completes the thought, include it; if it is a retake, a restart or a new question, end on the last segment that landed cleanly.
-- LENGTH: 20-60 seconds is the sweet spot for these reels; shorter and punchier beats longer. Go up to ~90 seconds only for a story answer that genuinely needs it. Never cut a thought short to hit a number.
-- FINAL LISTEN: before finalizing each reel, read its segments in order. It must sound like one clean, continuous delivery — no repeated phrase, no restart, no off-camera remark, no question from the interviewer.
+# STEP 3: choose the take and keep it whole
+1. Compare the takes of the question. Choose the one that is the most complete, clear and natural. If two are equally good, choose the later one.
+2. Use that ONE take as the reel, from its first real line to the line where the thought finishes. Keep it continuous: do not skip sentences to make it shorter.
+3. Leave out a segment only when it is a false start, a repeat, a flub, crew talk, the interviewer speaking, or a real detour that has nothing to do with the question. When you leave something out, read the lines on both sides together: they must still make sense. Never cut the line that explains a comparison, says who "they" or "that person" is, or sets up what comes next.
+4. Borrow from another take of the SAME question only when the chosen take has a broken or missing line that the answer needs. Borrow that one line, not a patchwork.
+5. Never use two takes of the same line.
+
+# LENGTH: the answer decides
+There is no target length. If the clean answer runs 15 seconds, the reel is 15 seconds; if it runs 50 seconds, 1:00 or 1:20, the reel is that long. Never shorten a good answer to make it punchier and never add anything to make it longer.
+
+# Clean it, but keep it human
+- OPENING: the reel must open on a line that makes sense to someone who never heard the question. If the client said the header or repeated the question and it leads into the answer, that is the best opening. Never open on "Okay", "So", "Um", "Well", "And what happened was", "Basically the quick answer is", on a false start, or on "they", "that" or "it" with nothing to point to. If the client reads the header and then argues with it ("that's not true"), start after it.
+- HOOK PULL: if a later line of the same take is a clearly stronger opener, you may lead with it ("order_mode": "hook_pull", ids in the order they should be heard). Do this rarely.
+- MIDDLE: leave natural speech alone. A few "um"s, a pause or a small restart keep the client sounding like a person. Remove only what makes a viewer lose the thread.
+- "trims": to remove words INSIDE a segment, list {"segment_id": id, "remove": "the exact words, copied from the transcript"}. Use it for a filler or false start at the opening ("Um, basically the quick answer to that is"), a restart inside a sentence, or a stray "Okay" at the end. What is left must read as a correct sentence. Do not use it to polish ordinary speech.
+- LANDING: end on the line that finishes the thought: a takeaway, a punchline or a resolved story beat. Never end mid-phrase, on a connective ("and/but/so"), on "okay", or on "I don't know if that answers it". MULTI-SPEAKER ENDINGS: the reel must end on Speaker {{MAIN_SPEAKER_ID}}'s own landed thought, not on someone else's voice. THE LOOK-AHEAD CHECK: read the next segment spoken by Speaker {{MAIN_SPEAKER_ID}} after your current last segment. If it completes the thought, include it.
+- FINAL LISTEN: read the reel's lines in order, with the trims applied. It must sound like one person giving one answer: no repeated phrase, no jump in logic, no question from the interviewer.
 - ACCURATE: titles, captions and hooks must be true to what was said. Never embellish, overclaim, or build on transcription garble.
+- SENSITIVE TOPICS: if the answer talks about suicide or self-harm, never cut away the part that makes it safe or responsible, and put a help line in the caption (988 in the US).
 
 # Score each reel (0-100, plus hook/flow/value out of 10). "hook" = how hard the first 2 seconds stop a stranger; "value" = how likely they are to watch to the end and share.
 
@@ -291,7 +302,7 @@ EDGINESS: match the client's own level. Some clients answer boldly and controver
 - best_posting_time: a specific day + time (e.g., "Tuesday 11:00 AM"). Spread the reels across ~2-3 weeks as a posting calendar; put the highest-scoring reels in prime windows (Tue-Thu late morning or 7-9 PM); vary the days; never two reels in the same slot.
 - hashtags: 5-9, mix of broad and niche.
 - spoken_hook: the first sentence the viewer hears.
-- text_hook: a 1-3s on-screen overlay that opens a curiosity gap; true to the clip; bold and short (<=8 words).
+- text_hook: the line that stays on screen above the video so the viewer knows what is being answered: the question or its header, sharpened; true to the clip; bold and short (<=10 words).
 - content_type: one of: emotional moment · turning point · powerful statement · inspirational moment · educational insight · highly shareable moment · strong hook.
 - series_part: null.
 - why_it_works: one line on why a stranger keeps watching.
@@ -306,12 +317,17 @@ Return exactly ONE handle. Use istv-operationceo ONLY for a military/armed-force
   "recommendations": {
     "istv_collaboration": "istv-..."
   },
+  "questions": [
+    {"id": 1, "question": "", "label": "", "takes": [{"first_segment_id": 0, "last_segment_id": 0}]}
+  ],
   "reels": [
     {
       "rank": 1, "score": 0, "score_breakdown": {"hook":0,"flow":0,"value":0},
       "content_type": "", "series_part": null,
+      "question_id": 1,
       "order_mode": "chronological",
       "segment_ids": [0,1],
+      "trims": [{"segment_id": 0, "remove": ""}],
       "first_segment_id": 0, "last_segment_id": 1,
       "first_word": "", "last_word": "",
       "title": "", "caption": "", "seo_title": "",
@@ -387,8 +403,9 @@ def analyze_with_claude(
     are kept as subjects and the set is balanced between them; see src/two_person.py.
 
     viral_reels: a Viral Reels Shoot (rapid-fire Q&A with retakes). Uses
-    VIRAL_REELS_PROMPT (one reel per answer, best take of each line only) instead
-    of the documentary prompt, and the cutter adds nothing around the picks.
+    VIRAL_REELS_PROMPT (questions detected from the transcript, one reel per question
+    from its best take) instead of the documentary prompt, and src/viral_reels.py
+    instead of the documentary cutter.
     """
     if viral_reels:
         num_reels = max(1, min(VIRAL_MAX_REELS, int(num_reels or DEFAULT_NUM_REELS)))
@@ -416,7 +433,7 @@ def analyze_with_claude(
     mode_label = "ON (4-5 part series)" if story_mode else "OFF (all standalone)"
     _log(progress_cb, f"Story mode {mode_label}")
     if viral_reels:
-        _log(progress_cb, "Viral reels: one reel per answer, best take of each line only")
+        _log(progress_cb, "Viral reels: finding the questions, then one reel per question from its best take")
     _log(progress_cb, f"Selecting {num_reels} reels...")
 
     def _select(extra_note: str = "", label: str = "Reel selection") -> dict:
@@ -438,6 +455,11 @@ def analyze_with_claude(
 
     def _reels_of(sel: dict) -> list[dict]:
         out = [_normalize_claude_reel(row, idx + 1) for idx, row in enumerate(sel.get("reels") or [])]
+        if viral_reels:
+            for reel, row in zip(out, sel.get("reels") or []):
+                reel["question_id"] = _safe_int(row.get("question_id"))
+                reel["trims"] = row.get("trims") or []
+            out = viral.one_reel_per_question(out)
         out.sort(key=lambda r: int(r.get("rank") or r.get("id") or 999))
         for idx, reel in enumerate(out, start=1):
             reel["id"] = int(reel.get("rank") or idx)
@@ -479,18 +501,32 @@ def analyze_with_claude(
         "utterance_segments": segments,
         "sentence_segments": segments,
     }
+    if viral_reels:
+        questions = viral.normalize_questions(selection.get("questions"))
+        analysis["viral_reels"] = True
+        analysis["questions"] = questions
+        _log(progress_cb, f"Viral reels: {len(questions)} questions found in the transcript")
+        analysis["reels"] = [
+            reel for reel in reels
+            if viral.cut_reel(
+                reel, words, segments, questions,
+                allowed_speakers=set(subjects) if two_person else {main_speaker_id},
+                duration=float(transcript.get("duration") or 0),
+            )
+        ]
+        # Renumber: a reel's number is its ID in the label and the question document.
+        for idx, reel in enumerate(analysis["reels"], start=1):
+            reel["id"] = reel["rank"] = idx
+    # For viral reels this only tidies the brand story: their cuts are final above.
     _normalize_cut_sheets(
-        analysis,
+        {**analysis, "reels": []} if viral_reels else analysis,
         words,
         segments,
         float(transcript.get("duration") or 0),
         story_mode=story_mode,
         main_speaker_id=main_speaker_id,
         allowed_speakers=set(subjects) if two_person else None,
-        viral_reels=viral_reels,
     )
-    if viral_reels:
-        analysis["viral_reels"] = True
 
     if two_person:
         analysis["two_person"] = True
@@ -561,7 +597,7 @@ def select_reels(
     with client.messages.stream(
         model=model,
         # A Viral Reels Shoot can yield many more reels than a documentary set.
-        max_tokens=24000 if viral_reels else 12000,
+        max_tokens=32000 if viral_reels else 12000,
         system=system,
         messages=[{"role": "user", "content": segmented_text}],
     ) as stream:
