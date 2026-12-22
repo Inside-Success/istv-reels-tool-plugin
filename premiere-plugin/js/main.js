@@ -378,6 +378,7 @@ const els = {
   numReels: $("numReels"),
   twoPerson: $("twoPerson"),
   everyTrack: $("everyTrack"),
+  camBCrop: $("camBCrop"),
   forceTranscribe: $("forceTranscribe"),
   generateBtn: $("generateBtn"),
   viralBtn: $("viralBtn"),
@@ -1282,6 +1283,12 @@ function normalizeReels(analysis, { viral = false, client = "" } = {}) {
   });
 }
 
+/** Where Cam B's 9:16 slice sits in its wide frame: 0 left edge, 1 right edge. */
+function camBCrop() {
+  const v = els.camBCrop ? parseFloat(els.camBCrop.value) : 50;
+  return Number.isFinite(v) ? Math.max(0, Math.min(100, v)) / 100 : 0.5;
+}
+
 /** The two camera tracks viral reels switch between, or [] when there is only one. */
 function viralCameras() {
   return sourceIsSequence() ? timeline.cameraTracks(state.source.layout) : [];
@@ -1315,7 +1322,7 @@ function viralSummary(analysis, client) {
       reels: state.reels.map((r) => ({
         label: r.label,
         question: r._raw.question || "",
-        textHook: r._raw.text_hook || r._raw.suggested_text_overlay || "",
+        textHook: r._raw.question_label || r._raw.question || "", // as asked, never rewritten
         durationSec: r.durationSec,
         startSec: r.segments.length ? Math.min(...r.segments.map((s) => s.startSec)) : 0,
         notes: r.checks,
@@ -1428,13 +1435,16 @@ async function buildReels(reels) {
     const cutEveryTrack = sourceIsSequence() && !!(els.everyTrack && els.everyTrack.checked);
     // Viral reels switch between Cam A and Cam B when the sequence has both.
     const cams = reels.some((r) => r.viral) ? viralCameras() : [];
-    const everyTrackOf = (r) => {
+    const useCams = (r) => r.viral && cams.length === 2;
+    const everyTrackOf = (r) => (cutEveryTrack && !useCams(r) ? timeline.everyTrackPieces(r.segments, state.source.layout) : null);
+    const multicamOf = (r) => {
+      if (!useCams(r)) return null;
       const layout = state.source.layout;
-      if (r.viral && cams.length === 2) {
-        const plan = timeline.cameraPlan(r.segments, (r._raw && r._raw.timestamped_words) || [], cams, layout, trueFps);
-        return timeline.multicamPieces(r.segments, plan, cams, layout, { audioTrackIndex: state.source.audioTrackIndex, wholeEdit: cutEveryTrack, fps: trueFps });
-      }
-      return cutEveryTrack ? timeline.everyTrackPieces(r.segments, layout) : null;
+      const plan = timeline.cameraPlan(r.segments, (r._raw && r._raw.camera_cues) || [], cams, layout, trueFps);
+      const pieces = timeline.multicamPieces(r.segments, plan, cams, layout, { audioTrackIndex: state.source.audioTrackIndex, fps: trueFps });
+      const frameA = { cropX: 0.5, cropY: 0.5, zoom: 1, srcW: meta.width || 1920, srcH: meta.height || 1080 };
+      const frameB = { ...frameA, cropX: camBCrop() };
+      return { ...pieces, reframe: pieces.upperIsB ? [frameA, frameB] : [frameB, frameA] };
     };
     const payload = {
       sourceSequenceId: cutEveryTrack || cams.length === 2 ? state.source.sequenceId : "",
@@ -1457,6 +1467,7 @@ async function buildReels(reels) {
         label: r.label || "",
         segments: r.buildSegments || r.segments,
         everyTrack: everyTrackOf(r),
+        multicam: multicamOf(r),
         reframe: { cropX: 0.5, cropY: 0.5, zoom: 1, srcW: meta.width || 1920, srcH: meta.height || 1080 },
         // Viral reels are built with no subtitles: they are styled later, in Style Studio.
         captionBlocks: r.viral ? [] : r.captionBlocks,

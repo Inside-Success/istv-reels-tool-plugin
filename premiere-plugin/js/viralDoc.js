@@ -124,7 +124,7 @@ function table(rows) {
 function questionDoc({ client, reels, unused = [] }) {
   const body =
     para(`${clean(client) || "Client"}: Viral Reels and the questions they answer`, { bold: true, size: 32, after: 120 }) +
-    para("Questions were detected from the recording. The reel name matches the sequence in Premiere and the exported file.", { after: 200 }) +
+    para("The questions are the interviewer's own words from the recording. The reel name matches the sequence in Premiere and the exported file.", { after: 200 }) +
     table(reels.map((r) => [
       r.label, r.question || "Not detected", r.textHook || "", clock(r.durationSec), clock(r.startSec), (r.notes || []).join(" "),
     ])) +

@@ -304,21 +304,22 @@ often produces valid JSON on a same-prompt retry.
 Only for `viral_reels: true` (the panel's **Viral reels** button, or `--viral-reels`
 on the CLI). It is for a Viral Reels Shoot: a rapid-fire Q&A with retakes.
 
-1. **Questions.** Claude reads the whole transcript and returns `questions`: each
-   question asked, a short label, and the segment range of every take.
-2. **One reel for every answered question**, from its best take, kept whole. `num_reels`
-   is ignored; a question with no reel must carry a `skip_reason`, and any that has
-   neither is asked for once more (`unanswered()`). There is no target
-   length. `one_reel_per_question()` enforces the first part.
-3. **Cuts** come from `cut_reel()`, not `cutter.py`. It drops picks from another
-   question, removes the exact words listed in `trims`, strips filler openings and a
-   stray closing "Okay", and tightens silences over 1.0s. It never caps or pads.
-   `review_notes` carries what an editor should check.
+1. **Questions** (`find_questions()`): a separate call lists every question with the
+   interviewer's segments. `spoken_quote()` copies the text from the transcript, so it is
+   never reworded. Interviewer lines no question used are put to Claude once more.
+2. **One reel for every answered question** (`VIRAL_REELS_PROMPT`), from the take that
+   says the most, kept whole. `num_reels` is ignored; a question with neither a reel nor a
+   `skip_reason` is asked for again.
+3. **Cuts** (`cut_reel()`, not `cutter.py`): picks from another question are dropped, and
+   filler openings go. Inside an answer only `trims` and `tighten_after` remove anything;
+   an "um" alone is never cut unless it touches a cut. No cap, no padding.
+4. **Final listen** (`REVIEW_PROMPT`): every reel is shown as it will be heard, with
+   `[CUT]` and pauses written in, and can be corrected once.
 
-The panel (`js/viralDoc.js`, `js/timeline.js`) names each reel
-`VRL-<id>-<client>-<question>` (60 characters at most), saves a question document in
-`ISTV_Viral_Reels` next to the footage, and switches between two camera tracks at
-sentence ends and joins (`cameraPlan()`).
+`camera_cues` say when each shot starts and why. In the panel, `cameraPlan()` follows them
+and also changes camera at a join; `multicamPieces()` and `placeCameras()` (host.jsx) lay
+V1, V2 and A1 and compare the result with the plan. `js/viralDoc.js` makes the label
+`VRL-<id>-<client>-<question>` and the question document.
 
 ## 5. Cut-boundary math (`src/cutter.py`)
 

@@ -62,9 +62,9 @@ function track(name, clips, log, label) {
     placed.remove = () => { log.push({ track: label, how: "remove", file: it.getMediaPath() }); items.splice(items.indexOf(placed), 1); reindex(); };
     items.push(placed);
   };
-  return { name, clips: c, isMuted: () => false, insertClip: place("insert"), overwriteClip: place("overwrite") };
+  return { name, clips: c, isMuted: () => false, setMute() {}, placeOnly: place("overwrite"), insertClip: place("insert"), overwriteClip: place("overwrite") };
 }
-function sequence(id, name, durationSec, video, audio, log) {
+function sequence(id, name, durationSec, video, audio, log, { lostSwitch = false } = {}) {
   const v = video.map((c, i) => track("Video " + (i + 1), c, log, "V" + (i + 1)));
   const a = audio.map((c, i) => track("Audio " + (i + 1), c, log, "A" + (i + 1)));
   return {
@@ -85,11 +85,17 @@ function sequence(id, name, durationSec, video, audio, log) {
       for (let i = 0; i < nv; i++) v.push(track("Video " + (v.length + 1), [], log, "V" + (v.length + 1)));
       for (let i = 0; i < na; i++) a.push(track("Audio " + (a.length + 1), [], log, "A" + (a.length + 1)));
     },
+    // Sequence.overwriteClip: picture on one named track, sound (two channels) from another down.
+    overwriteClip(it, time, vi, ai) {
+      if (!/\.wav$/i.test(it.getMediaPath()) && !(lostSwitch && vi === 1)) v[vi].placeOnly(it, time);
+      (/\.wav$/i.test(it.getMediaPath()) ? [0] : [0, 1]).forEach((ch) => { if (a[ai + ch]) a[ai + ch].placeOnly(it, time); });
+      return true;
+    },
     unlinkSelection: () => log.push({ how: "unlink" }),
     getSettings: () => ({}), setSettings: () => {}, markers: { createMarker: () => ({}) }, projectItem: { moveBin: () => {} },
   };
 }
-function makeHost({ withBroll = false, withCamB = false } = {}) {
+function makeHost({ withBroll = false, withCamB = false, lostSwitch = false } = {}) {
   const log = [];
   const cam1 = item("camA_01.mov", "/m/camA_01.mov");
   const cam2 = item("camA_02.mov", "/m/camA_02.mov");
@@ -107,7 +113,7 @@ function makeHost({ withBroll = false, withCamB = false } = {}) {
     activeSequence: session,
     importFiles() {},
     createNewSequence(name) {
-      const s = sequence("new-" + sequences.length, name, 0, [[]], [[], [], []], log);
+      const s = sequence("new-" + sequences.length, name, 0, [[]], [[], [], []], log, { lostSwitch });
       sequences.push(s);
       project.activeSequence = s;
       return s;
@@ -161,8 +167,8 @@ function makeElement(tagName) {
   return el;
 }
 
-function bootPanel({ withoutSequenceApi = false, withBroll = false, withCamB = false, selectAnswer = () => ANALYSIS } = {}) {
-  const host = makeHost({ withBroll, withCamB });
+function bootPanel({ withoutSequenceApi = false, withBroll = false, withCamB = false, lostSwitch = false, selectAnswer = () => ANALYSIS } = {}) {
+  const host = makeHost({ withBroll, withCamB, lostSwitch });
   if (withoutSequenceApi) {
     // An older host script / Premiere build with no way to list sequences.
     delete host.sandbox.ISTV.listSequences;
@@ -374,7 +380,9 @@ test("Viral reels warns when the backend has not been updated for it", async () 
   assert.match(panel.el("toast").textContent, /backend has not been updated for Viral reels/);
 });
 
-test("viral reels: labelled, in playback order, switching cameras, with the question document saved", async () => {
+for (const lostSwitch of [false, true]) test("viral reels: " + (lostSwitch
+  ? "a build that loses Cam B is reported as failed, never as built"
+  : "labelled, in playback order, switching cameras, with the question document saved"), async () => {
   // Two takes: the hook comes from later in the recording (10s), the rest from earlier (12s).
   const viral = {
     viral_reels: true,
@@ -389,7 +397,7 @@ test("viral reels: labelled, in playback order, switching cameras, with the ques
       timestamped_words: [{ word: "Hook.", time: 901, start: 901, end: 902 }, { word: "Rest.", time: 701, start: 701, end: 702 }],
     }],
   };
-  const panel = bootPanel({ withCamB: true, selectAnswer: (opts) => (opts.viralReels ? viral : ANALYSIS) });
+  const panel = bootPanel({ withCamB: true, lostSwitch, selectAnswer: (opts) => (opts.viralReels ? viral : ANALYSIS) });
   await panel.ready();
   await settle();
   const file = path.join(SANDBOX, "viral-build.json");
@@ -419,8 +427,17 @@ test("viral reels: labelled, in playback order, switching cameras, with the ques
   assert.equal(panel.host.project.activeSequence.name, "VRL-01-Don Legun-Who checks on him");
   assert.ok(!panel.host.log.some((e) => e.how === "captions"), "no subtitles on viral reels");
   assert.match(panel.el("toast").textContent, /no subtitles/);
-  const placedOn = (label) => panel.host.log.filter((e) => e.track === label && e.how === "overwrite")
-    .map((e) => [e.file, ...[e.at, e.in, e.out].map((n) => Math.round(n * 100) / 100)]);
+  if (lostSwitch) {
+    assert.match(panel.el("toast").textContent, /Built 0 reel/);
+    return;
+  }
+  // What is really on the reel's tracks at the end, not just what was asked for.
+  const reel = panel.host.project.activeSequence;
+  const on = (tracks, i) => Array.from({ length: tracks[i].clips.numItems }, (_, k) => tracks[i].clips[k])
+    .map((c) => [c.projectItem.getMediaPath(), ...[c.start.seconds, c.inPoint.seconds, c.outPoint.seconds].map((n) => Math.round(n * 100) / 100)]);
+  const placedOn = (label) => on(label[0] === "V" ? reel.videoTracks : reel.audioTracks, label[1] - 1);
   assert.deepEqual(placedOn("V1"), [["/m/camA_01.mov", 0, 910, 920], ["/m/camA_01.mov", 10, 710, 722]], "the later hook plays first");
   assert.deepEqual(placedOn("V2"), [["/m/camB_01.mov", 10, 703, 715]], "Cam B covers the join");
+  assert.deepEqual(placedOn("A1"), [["/m/recorder.wav", 0, 942.5, 952.5], ["/m/recorder.wav", 10, 742.5, 754.5]], "the voice plays once, from the chosen track");
+  for (let i = 1; i < reel.audioTracks.numTracks; i++) assert.equal(reel.audioTracks[i].clips.numItems, 0, "no camera sound left on A" + (i + 1));
 });

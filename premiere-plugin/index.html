@@ -90,8 +90,13 @@
           <span>Cut every track (B-roll, images, music, voiceover)</span>
         </label>
 
+        <label class="field" title="Viral reels only. Which part of Cam B's wide picture fills the vertical frame. Move it until the face sits well, then build again.">
+          <span>Cam B framing, left to right (Viral reels)</span>
+          <input id="camBCrop" type="range" min="0" max="100" step="5" value="50" />
+        </label>
+
         <button id="generateBtn" class="btn primary block big" disabled title="Extract audio, transcribe it, then pick the best moments">Generate the reels</button>
-        <button id="viralBtn" class="btn block big" disabled title="For a Viral Reels Shoot (the rapid-fire Q&amp;A with retakes), not the feature documentary. The questions are detected from the transcript, and each one becomes one reel from its best take, as long as the answer runs. Switches between Cam A and Cam B when both are on their own synced video tracks. Makes a reel for every question answered, however many there are.">New viral reels</button>
+        <button id="viralBtn" class="btn block big" disabled title="For a Viral Reels Shoot (the rapid-fire Q&amp;A with retakes), not the feature documentary. The questions are detected from the transcript, and each one becomes one reel from its best take, as long as the answer runs. Changes between Cam A and Cam B for what is being said, when both are on their own synced video tracks. Makes a reel for every question answered, however many there are.">New viral reels</button>
 
         <button id="sourceDetailToggle" class="btn ghost tiny block" title="Re-detect source, re-transcribe, view transcript, or build a smooth-playback proxy">Show more</button>
         <div id="sourceDetail" class="step1-extra hidden">

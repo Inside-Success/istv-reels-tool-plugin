@@ -80,7 +80,7 @@ class Prompt(unittest.TestCase):
     def test_viral_reels_uses_its_own_prompt_not_the_documentary_one(self):
         system = self._system(viral_reels=True, num_reels=25, main_speaker_id=SPEAKER)
         self.assertIn("Viral Reels Shoot", system)
-        self.assertIn("# STEP 1: find every question", system)
+        self.assertIn("That list is fixed: do not add, drop, merge or reword a question", system)
         self.assertIn("STAY INSIDE THE QUESTION (hard rule)", system)
         self.assertIn("There is no target length", system)
         self.assertNotIn("sweet spot", system)
@@ -98,7 +98,7 @@ class Prompt(unittest.TestCase):
         system = self._system()
         self.assertIn("BRAND STORY REELS", system)
         self.assertNotIn("Viral Reels Shoot", system)
-        self.assertNotIn("STEP 1: find every question", system)
+        self.assertNotIn("That list is fixed", system)
 
     def test_works_with_two_person_mode(self):
         system = self._system(subject_speakers=[0, 1], viral_reels=True)
@@ -149,51 +149,86 @@ class AnalyzeEndToEnd(unittest.TestCase):
         reel = {"rank": 1, "segment_ids": ids, "title": "t", "caption": "c", "spoken_hook": "h", "order_mode": "chronological"}
         return json.dumps({"reels": [reel], "documentary_summary": "s", "recommendations": {}})
 
-    def test_viral_reels_run_marks_the_analysis_and_keeps_the_picks(self):
-        analysis, fake = self._run(self._answer([3, 4, 6]), viral_reels=True)
-        self.assertIn("Viral Reels Shoot", fake.calls[0]["system"])
+    def test_viral_reels_run_is_marked(self):
+        analysis, fake = self._shoot([{"questions": [self._q(0)]}, {"reels": [self._r(0)]}, {"fixes": []}], 1)
         self.assertTrue(analysis["viral_reels"])
-        self.assertEqual(analysis["reels"][0]["segment_ids"], [3, 4, 6])
+        self.assertIn("Viral Reels Shoot", fake.calls[1]["system"])
+        self.assertIn('id=1 asked: "what about topic0 then?" | answers: [1]-[1]', fake.calls[1]["messages"][0]["content"])
+
+    def test_no_question_in_the_recording_is_an_error_not_an_empty_set(self):
+        with self.assertRaises(ValueError):
+            self._shoot([{"questions": []}, {"questions": []}], 1)
+
+    @staticmethod
+    def _qa(count):
+        """Interviewer (1) asks, client (0) answers: segments 0,1 / 2,3 / ..."""
+        lines = []
+        for n in range(count):
+            words = " ".join(hashlib.md5(f"{n}-{k}".encode()).hexdigest()[:6] for k in range(8))
+            lines += [(1, f"Um so what about topic{n} then?", 1.0), (0, words + ".", 2.0)]
+        return _talk(*lines)
 
     def _shoot(self, answers, count):
-        words, _ = _talk(*[(0, " ".join(hashlib.md5(f"{n}-{k}".encode()).hexdigest()[:6] for k in range(8)) + ".", 2.0) for n in range(count)])
-        fake = _FakeClient(answers)
-        originals = (analyzer.Anthropic, analyzer._extract_brand_story)
+        words, _ = self._qa(count)
+        fake = _FakeClient([json.dumps(a) for a in answers])
+        originals = (analyzer.Anthropic, analyzer._extract_brand_story, analyzer._identify_main_speaker)
         analyzer.Anthropic = lambda api_key=None: fake
         analyzer._extract_brand_story = lambda *a, **k: {}
+        analyzer._identify_main_speaker = lambda segments: 0
         try:
-            return analyzer.analyze_with_claude({"words": words, "duration": 900.0}, "m", "key", num_reels=10, viral_reels=True), fake
+            return analyzer.analyze_with_claude({"words": words, "duration": 9000.0}, "m", "key", num_reels=10, viral_reels=True), fake
         finally:
-            analyzer.Anthropic, analyzer._extract_brand_story = originals
+            analyzer.Anthropic, analyzer._extract_brand_story, analyzer._identify_main_speaker = originals
 
     @staticmethod
     def _q(n, **extra):
-        return {"id": n, "question": f"Q{n}", "takes": [{"first_segment_id": n, "last_segment_id": n}], **extra}
+        return {
+            "id": n + 1, "question_segment_ids": [2 * n], "question_quote": f"what about topic{n} then?", "short_quote": f"topic{n}",
+            "takes": [{"first_segment_id": 2 * n + 1, "last_segment_id": 2 * n + 1}], **extra,
+        }
 
     @staticmethod
-    def _r(n):
-        return {"rank": n + 1, "score": 90 - n, "question_id": n, "segment_ids": [n], "title": "t"}
+    def _r(n, **extra):
+        return {"rank": n + 1, "score": 90 - n, "question_id": n + 1, "segment_ids": [2 * n + 1], "title": "t", **extra}
 
     def test_every_answered_question_gets_a_reel_however_many(self):
         for count in (12, 35, 60):
-            answer = json.dumps({"questions": [self._q(n) for n in range(count)], "reels": [self._r(n) for n in range(count)]})
-            analysis, fake = self._shoot([answer], count)
+            analysis, _fake = self._shoot([
+                {"questions": [self._q(n) for n in range(count)]}, {"reels": [self._r(n) for n in range(count)]}, {"fixes": []},
+            ], count)
             self.assertEqual(len(analysis["reels"]), count)
             self.assertEqual([r["id"] for r in analysis["reels"]], list(range(1, count + 1)))
-            self.assertEqual(len(fake.calls), 1)
+            self.assertEqual(analysis["reels"][0]["question"], "what about topic0 then?")
+
+    def test_a_missed_follow_up_is_found_on_the_second_look(self):
+        analysis, fake = self._shoot([
+            {"questions": [self._q(0), self._q(2)]},           # misses the middle question
+            {"questions": [self._q(1), self._q(0)]},           # asked about the line it left unused
+            {"reels": [self._r(0), self._r(1), self._r(2)]},   # ids: 1, 3 (second question found), 4
+            {"fixes": []},
+        ], 3)
+        self.assertIn('[2] "Um so what about topic1 then?"', fake.calls[1]["messages"][0]["content"])
+        self.assertEqual(sorted(q["question"] for q in analysis["questions"]), [f"what about topic{n} then?" for n in range(3)])
 
     def test_a_question_left_out_without_a_reason_is_asked_for_again(self):
-        first = json.dumps({
-            "questions": [self._q(0), self._q(1), self._q(2, skip_reason="He refused to answer"), self._q(3)],
-            "reels": [self._r(0)],
-        })
-        second = json.dumps({"questions": [self._q(1), self._q(3, skip_reason="Every take breaks off")], "reels": [self._r(1), self._r(0)]})
-        analysis, fake = self._shoot([first, second], 4)
-        self.assertEqual(sorted(r["question_id"] for r in analysis["reels"]), [0, 1])
-        note = fake.calls[1]["messages"][0]["content"]
-        self.assertIn('id=1 "Q1"', note)
-        self.assertNotIn('id=2 "Q2"', note)
+        analysis, fake = self._shoot([
+            {"questions": [self._q(0), self._q(1), self._q(2, skip_reason="He refused to answer"), self._q(3)]},
+            {"reels": [self._r(0)]},
+            {"questions": [{"id": 4, "skip_reason": "Every take breaks off"}], "reels": [self._r(1), self._r(0)]},
+            {"fixes": []},
+        ], 4)
+        self.assertEqual(sorted(r["question_id"] for r in analysis["reels"]), [1, 2])
+        self.assertTrue(fake.calls[2]["messages"][0]["content"].endswith("ONLY for these ids: 2, 4"))
         self.assertEqual([q["skip_reason"] for q in analysis["questions"]], ["", "", "He refused to answer", "Every take breaks off"])
+
+    def test_the_final_listen_can_fix_a_reel_and_cannot_break_the_run(self):
+        first = [{"questions": [self._q(0)]}, {"reels": [self._r(0)]}]
+        opening = analyzer.build_sentence_segments(self._qa(1)[0])[1]["text"].split()[0]
+        fixed, fake = self._shoot(first + [{"fixes": [{"question_id": 1, "segment_ids": [1], "trims": [{"segment_id": 1, "remove": opening}]}, {"question_id": 9, "segment_ids": [1]}, "junk"]}], 1)
+        self.assertIn("heard: [1] " + opening, fake.calls[2]["messages"][0]["content"])
+        self.assertFalse(fixed["reels"][0]["transcript_excerpt"].startswith(opening))
+        kept, _ = self._shoot(first + [{"fixes": [{"question_id": 1, "segment_ids": [0]}]}], 1)  # the interviewer's line: refused
+        self.assertTrue(kept["reels"][0]["transcript_excerpt"].startswith(opening))
 
     def test_regular_run_is_unmarked(self):
         analysis, fake = self._run(self._answer([3, 4, 6]))
@@ -214,9 +249,13 @@ def _talk(*lines):
     return words, build_sentence_segments(words, t)
 
 
+def _known(questions):
+    return [{"question": "", "short": "", "segment_ids": [], "skip_reason": "", **q, "takes": [(t["first_segment_id"], t["last_segment_id"]) for t in q["takes"]]} for q in questions]
+
+
 def _cut(words, segments, ids, questions=(), **reel):
     reel = {"segment_ids": list(ids), "order_mode": "chronological", **reel}
-    ok = viral_reels.cut_reel(reel, words, segments, viral_reels.normalize_questions(list(questions)), allowed_speakers={0})
+    ok = viral_reels.cut_reel(reel, words, segments, _known(questions), allowed_speakers={0})
     return reel if ok else None
 
 
@@ -263,7 +302,7 @@ class ViralCuts(unittest.TestCase):
             (1, "How far do you push?", 1.0), (0, "Get them out when they are ready to go.", 1.0),
         )
         questions = [
-            {"id": 1, "question": "Should I ask again?", "label": "Should I ask again", "takes": [{"first_segment_id": 1, "last_segment_id": 1}]},
+            {"id": 1, "question": "Should I ask again?", "short": "Should I ask again", "takes": [{"first_segment_id": 1, "last_segment_id": 1}]},
             {"id": 2, "question": "How far do you push?", "takes": [{"first_segment_id": 3, "last_segment_id": 3}]},
         ]
         reel = _cut(words, segs, [1, 3], questions, question_id=1)
@@ -279,12 +318,35 @@ class ViralCuts(unittest.TestCase):
         # With no question to tie them to, minutes-apart pieces are not joined.
         self.assertEqual(len(_cut(words, segs, [0, 1])["segment_ids"]), 1)
 
-    def test_long_silence_is_tightened_without_losing_words(self):
-        words, segs = _talk((0, "The laugh was real for me.", 2.5), (0, "But so was the depression.", 1.0))
-        reel = _cut(words, segs, [0, 1])
-        self.assertEqual(len(reel["editor_cut_sheet"]), 2)
-        self.assertLess(reel["duration_seconds"], words[-1]["end"] - 1.5)
-        self.assertEqual(len(reel["transcript_excerpt"].split()), len(words))
+    def test_a_pause_stays_unless_it_was_marked(self):
+        words, segs = _talk((0, "The laugh was real for me.", 1.5), (0, "But so was the depression.", 1.0))
+        kept = _cut(words, segs, [0, 1])
+        self.assertEqual(len(kept["editor_cut_sheet"]), 1)
+        self.assertIn("(pause 1.", kept["script"])
+        cut = _cut(words, segs, [0, 1], tighten_after=[0])
+        self.assertEqual(len(cut["editor_cut_sheet"]), 2)
+        self.assertLess(cut["duration_seconds"], kept["duration_seconds"] - 0.8)
+        self.assertEqual(cut["transcript_excerpt"], kept["transcript_excerpt"])
+
+    def test_a_very_long_kept_pause_is_pointed_out(self):
+        words, segs = _talk((0, "He was gone after that night.", 3.5), (0, "I never said goodbye to him.", 1.0))
+        self.assertTrue(any("pause was kept" in n for n in _cut(words, segs, [0, 1])["review_notes"]))
+        self.assertEqual(_cut(words, segs, [0, 1], tighten_after=[0])["review_notes"], [])
+
+    def test_an_um_in_the_middle_is_left_alone_but_not_beside_a_cut(self):
+        words, segs = _talk((0, "I am a fellow patient um and I can explain it.", 1.0))
+        same = _cut(words, segs, [0], trims=[{"segment_id": 0, "remove": "um"}])
+        self.assertIn("patient um and", same["transcript_excerpt"])
+        self.assertEqual(len(same["editor_cut_sheet"]), 1)
+        words, segs = _talk((0, "Do not pester me at all.", 1.0), (0, "Sorry where was I going with that.", 1.0), (0, "Um take advantage of those good days.", 1.0))
+        self.assertEqual(_cut(words, segs, [0, 2])["transcript_excerpt"], "Do not pester me at all. take advantage of those good days.")
+
+    def test_camera_changes_start_with_their_sentence(self):
+        words, segs = _talk((0, "Give them time and some space.", 1.0), (0, "I was alone in my house for months.", 1.0))
+        cues = _cut(words, segs, [0, 1], camera=[{"from_segment_id": 0, "camera": "A"}, {"from_segment_id": 1, "camera": "b", "why": "personal"}, {"from_segment_id": 9, "camera": "B"}, {"from_segment_id": 1, "camera": "C"}])["camera_cues"]
+        self.assertEqual([c["camera"] for c in cues], ["A", "B"])
+        self.assertLess(cues[1]["time"], segs[1]["start"])
+        self.assertGreater(cues[1]["time"], segs[0]["end"])
 
     def test_hook_pull_keeps_the_playback_order(self):
         words, segs = _talk((0, "The setup comes first in the room.", 1.0), (0, "The strongest line comes last.", 1.0))
@@ -296,6 +358,18 @@ class ViralCuts(unittest.TestCase):
         words, segs = _talk((0, "They go home that evening and take their life.", 1.0), (0, "If you feel suicidal call 988 right now.", 1.0))
         self.assertTrue(any("988" in n for n in _cut(words, segs, [0])["review_notes"]))
         self.assertEqual(_cut(words, segs, [1])["review_notes"], [])
+
+    def test_a_question_is_only_ever_the_interviewers_words(self):
+        _words_, segs = _talk((1, "Okay. Um, should I ask again? My friend said no.", 1.0), (0, "People listen to those who suffered.", 1.0))
+        by_id = {s["id"]: s for s in segs}
+        def one(**row):
+            got = viral_reels.normalize_questions([{"id": 1, "takes": [], **row}], by_id)
+            return got[0] if got else None
+        exact = one(question_segment_ids=[0], question_quote="should i ask again my friend said no", short_quote="Should I ask again?")
+        self.assertEqual((exact["question"], exact["short"]), ("should I ask again? My friend said no.", "should I ask again?"))
+        reworded = one(question_segment_ids=[0], question_quote="How often should you invite a depressed friend?", short_quote="Inviting a friend")
+        self.assertEqual(reworded["question"], segs[0]["text"], "reworded: falls back to what was really said")
+        self.assertIsNone(one(question_segment_ids=[], question_quote="Why listen to those who suffered?"), "made up: dropped")
 
     def test_one_reel_per_question(self):
         reels = [{"n": 1, "question_id": 5, "score": 70}, {"n": 2, "question_id": 5, "score": 90}, {"n": 3, "question_id": None}]

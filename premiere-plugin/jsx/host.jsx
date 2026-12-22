@@ -514,12 +514,19 @@ ISTV = (function () {
     var separateAudio = 0;
     var itemsByPath = {};
     var everyTrack = null;
-    if (reel.everyTrack && payload.sourceSequenceId) {
+    var cameras = null;
+    if (reel.multicam && payload.sourceSequenceId) {
+      var camSeq = findSequenceById(payload.sourceSequenceId);
+      if (!camSeq) return { title: reel.title, sequenceName: seqName, ok: false, error: "the source sequence was not found" };
+      cameras = placeCameras(seq, camSeq, reel.multicam, warnings, seqName);
+      if (cameras.error) return { title: reel.title, sequenceName: seqName, ok: false, error: cameras.error };
+    }
+    if (!cameras && reel.everyTrack && payload.sourceSequenceId) {
       var sourceSeq = findSequenceById(payload.sourceSequenceId);
       if (sourceSeq) everyTrack = placeEveryTrack(seq, sourceSeq, reel.everyTrack, warnings, seqName);
       else warnings.push(seqName + ": the source sequence was not found, so only the main picture was cut.");
     }
-    if (everyTrack) {
+    if (everyTrack || cameras) {
       // The whole edit is already placed track by track; the reel runs for the spans' total length.
       for (var es = 0; es < reel.segments.length; es++) {
         var espan = reel.segments[es];
@@ -529,7 +536,7 @@ ISTV = (function () {
         playhead += edur;
       }
     }
-    for (var s = 0; !everyTrack && s < reel.segments.length; s++) {
+    for (var s = 0; !everyTrack && !cameras && s < reel.segments.length; s++) {
       var span = reel.segments[s];
       var dur = Math.max(0, span.endSec - span.startSec);
       if (dur <= 0) continue;
@@ -569,7 +576,12 @@ ISTV = (function () {
     // Apply the 9:16 reframe to every placed video clip (uniform per reel). With
     // every track placed, each video track is reframed, except clips with no media
     // file (titles and graphics), which are already laid out for the frame.
-    if (everyTrack) {
+    if (cameras) {
+      // Each camera is framed on its own: a side angle rarely has the face in the middle.
+      var frames = reel.multicam.reframe || [];
+      applyReframeToTrack(seq.videoTracks[0], frames[0] || reel.reframe || {}, master, canvas, warnings, true);
+      applyReframeToTrack(seq.videoTracks[1], frames[1] || reel.reframe || {}, master, canvas, warnings, true);
+    } else if (everyTrack) {
       for (var vt = 0; vt < seq.videoTracks.numTracks; vt++) {
         applyReframeToTrack(seq.videoTracks[vt], reel.reframe || {}, master, canvas, warnings, true);
       }
@@ -610,6 +622,7 @@ ISTV = (function () {
       segments: placed.length,
       separateAudio: separateAudio,
       everyTrack: everyTrack,
+      cameras: cameras,
       captions: captionResult,
     };
   }
@@ -669,6 +682,93 @@ ISTV = (function () {
           counts.missing++;
         }
       }
+    }
+  }
+
+  /**
+   * Two cameras and one voice: V1 the lower camera, V2 the other one while it is on
+   * show, A1 the voice.
+   *
+   * Placing a clip on ONE track is not enough in Premiere: a camera clip dropped on an
+   * audio track also lays its picture on the video track of the same number, over what
+   * is there. That is how Cam B once vanished under Cam A. So every clip here is placed
+   * with both tracks named, the voice goes first, its picture is cleared, and the
+   * cameras' own sound lands on spare tracks that are emptied afterwards.
+   *
+   * Then the result is read back and compared with the plan. A reel that does not match
+   * is reported as failed: it must never be called built with the wrong picture in it.
+   */
+  function placeCameras(seq, sourceSeq, plan, warnings, seqName) {
+    ensureTracks(seq, 2, 4, [], seqName);
+    if (seq.videoTracks.numTracks < 2) return { error: "a second video track could not be added for the second camera" };
+
+    put(plan.voice, sourceSeq.audioTracks, 0, 0);
+    unlinkAll(seq);
+    clearTracks(seq.videoTracks, [], seqName);
+
+    var spare = 0;
+    for (var a = 0; a < seq.audioTracks.numTracks; a++) if (seq.audioTracks[a].clips.numItems) spare = a + 1;
+    if (!spare) return { error: "the voice track could not be placed" };
+    ensureTracks(seq, 2, spare + 1, [], seqName);
+    if (seq.audioTracks.numTracks <= spare) return { error: "a spare audio track could not be added" };
+
+    put(plan.base, sourceSeq.videoTracks, 0, spare);
+    put(plan.upper, sourceSeq.videoTracks, 1, spare);
+    unlinkAll(seq);
+    var pictures = countClips(seq.videoTracks);
+    emptyAudio(function (t) { return t >= spare; });
+    if (countClips(seq.videoTracks) < pictures) {
+      // This build removes the picture with its sound: put it back and mute the sound.
+      clearTracks(seq.videoTracks, [], seqName);
+      put(plan.base, sourceSeq.videoTracks, 0, spare);
+      put(plan.upper, sourceSeq.videoTracks, 1, spare);
+      for (var m = spare; m < seq.audioTracks.numTracks; m++) { try { seq.audioTracks[m].setMute(1); } catch (eM) {} }
+      warnings.push(seqName + ": the cameras' own sound could not be removed, so it was muted on A" + (spare + 1) + " and below.");
+    }
+    // A voice recorded on one channel of a camera brings the other channel with it.
+    if (plan.voiceChannel !== null && plan.voiceChannel !== undefined && spare > 1 && plan.voiceChannel < spare) {
+      emptyAudio(function (t) { return t < spare && t !== plan.voiceChannel; });
+    }
+
+    var wrong = mismatch(seq.videoTracks[0], plan.base) || mismatch(seq.videoTracks[1], plan.upper);
+    if (wrong) return { error: "the cameras were not placed as planned (" + wrong + "). Delete this sequence and build it again" };
+    var voiceTrack = seq.audioTracks[plan.voiceChannel && plan.voiceChannel < spare ? plan.voiceChannel : 0];
+    if (plan.voice.length && !voiceTrack.clips.numItems) return { error: "the voice is missing from the reel" };
+    return { base: plan.base.length, upper: plan.upper.length, voice: plan.voice.length };
+
+    function put(list, sourceTracks, v, a1) {
+      for (var i = 0; i < list.length; i++) {
+        try {
+          var clip = sourceTracks[list[i].track].clips[list[i].clipIndex];
+          var item = clip ? clip.projectItem : null;
+          if (!item) continue; // mismatch() reports what is missing
+          setItemInOut(item, list[i].srcInSec, list[i].srcOutSec);
+          seq.overwriteClip(item, timeAt(list[i].atSec), v, a1);
+        } catch (e) {
+          log(seqName + ": " + e.toString());
+        }
+      }
+    }
+    function emptyAudio(which) {
+      for (var t = 0; t < seq.audioTracks.numTracks; t++) {
+        if (!which(t)) continue;
+        var clips = seq.audioTracks[t].clips;
+        for (var c = clips.numItems - 1; c >= 0; c--) { try { clips[c].remove(false, false); } catch (e) {} }
+      }
+    }
+    function mismatch(track, list) {
+      var clips = track.clips;
+      if (clips.numItems !== list.length) return list.length + " clips planned on " + (track === seq.videoTracks[0] ? "V1" : "V2") + ", " + clips.numItems + " found";
+      for (var i = 0; i < list.length; i++) {
+        var found = false;
+        for (var c = 0; c < clips.numItems && !found; c++) {
+          var path = "";
+          try { path = clips[c].projectItem.getMediaPath(); } catch (e) {}
+          found = Math.abs(secondsOf(clips[c].start) - list[i].atSec) < 0.1 && normPath(path) === normPath(list[i].mediaPath);
+        }
+        if (!found) return "no " + list[i].name + " at " + list[i].atSec + "s";
+      }
+      return "";
     }
   }
 

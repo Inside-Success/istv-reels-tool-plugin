@@ -460,10 +460,8 @@ function everyTrackPieces(spans, layout) {
 // ── two cameras (viral reels) ────────────────────────────────────────────────
 
 const CAM_MIN_SHARE = 0.5; // a second camera covers at least half of what the first one does
-const CAM_MIN_HOLD_SEC = 4.5; // never cut back sooner than this
-const CAM_A_HOLD_SEC = 9; // on the main camera, look for a sentence end after this long...
-const CAM_B_HOLD_SEC = 6; // ...and leave the second camera sooner
-const CAM_MIN_LAST_SEC = 3.5; // do not switch just before the reel ends
+const CAM_MIN_HOLD_SEC = 2.5; // a shot shorter than this reads as a glitch, whatever the reason for it
+const CAM_MIN_LAST_SEC = 2;
 
 // ── frame grid ──
 // Footage runs at 23.976, 24, 25, 29.97... frames a second, and a cut can only sit on
@@ -512,11 +510,7 @@ function cameraLetter(track) {
  * the files or tracks are named that way, otherwise the lower track.
  */
 function cameraTracks(layout) {
-  return allCameraTracks(layout).slice(0, 2);
-}
-
-/** Every camera track, best first. A third camera is never used, but has to be known to be left out. */
-function allCameraTracks(layout) {
+  // A third camera is not used.
   const found = layout.videoTracks
     .map((t) => ({ index: t.index, covered: coveredSeconds(usableClips(t)), letter: cameraLetter(t) }))
     .filter((t) => t.covered > 0);
@@ -524,7 +518,7 @@ function allCameraTracks(layout) {
   const cams = found.filter((t) => t.covered >= most * CAM_MIN_SHARE);
   if (cams.length < 2) return [];
   cams.sort((a, b) => (a.letter || "~").localeCompare(b.letter || "~") || a.index - b.index);
-  return cams.map((t) => t.index);
+  return cams.slice(0, 2).map((t) => t.index);
 }
 
 function trackCovers(track, a, b) {
@@ -533,55 +527,59 @@ function trackCovers(track, a, b) {
 
 /**
  * Which camera shows when. segments: the reel's pieces in SEQUENCE seconds, in
- * playback order. words: [{ word, start, end }] in sequence seconds. Returns the
- * same stretch of footage as [{ startSec, endSec, camera }] (camera: a track index).
+ * playback order. cues: [{ time, camera: "A"|"B" }] from the backend, each one a
+ * change of shot chosen for what is being said, at the start of that sentence.
+ * Returns the same stretch of footage as [{ startSec, endSec, camera }] (camera: a
+ * track index).
  *
- * The reel opens on the main camera. A switch happens only where it looks meant:
- * at a join between two pieces, where it hides the jump, or at the end of a
- * sentence once the current shot has been held long enough. Nothing in between.
+ * There is no timer. The reel opens on the main camera and changes only at a cue, or
+ * at a join between two pieces, where a change hides the jump in the picture.
  */
-function cameraPlan(segments, words, cams, layout, fps) {
+function cameraPlan(segments, cues, cams, layout, fps) {
   const spans = (segments || []).map((s) => ({ a: num(s.startSec), b: num(s.endSec) })).filter((s) => s.b - s.a > MIN_PIECE_SEC);
-  const main = cams[0];
-  const other = cams[1];
-  const tracks = {};
-  cams.forEach((i) => (tracks[i] = trackByIndex(layout.videoTracks, i)));
   const total = spans.reduce((t, s) => t + s.b - s.a, 0);
-  const sorted = (words || []).slice().sort((x, y) => num(x.start) - num(y.start));
+  const wanted = (cues || []).map((c) => ({ sec: num(c.time, -1), cam: c.camera === "B" ? cams[1] : cams[0] }));
 
-  // Every place a switch may happen, on the reel's clock.
   const spots = [];
   let at = 0;
   spans.forEach((s, i) => {
-    if (i > 0) spots.push({ span: i, sec: s.a, reel: at, join: true });
-    for (let k = 0; k + 1 < sorted.length; k++) {
-      if (!/[.!?]["')\]]*$/.test(String(sorted[k].word || "").trim())) continue;
-      const cut = toFrame((num(sorted[k].end) + num(sorted[k + 1].start)) / 2, fps);
-      if (cut > s.a + 0.3 && cut < s.b - 0.3) spots.push({ span: i, sec: cut, reel: at + cut - s.a, join: false });
-    }
+    let atJoin = i > 0;
+    wanted.forEach((c) => {
+      if (c.sec < s.a - 0.25 || c.sec >= s.b - 0.3) return;
+      if (c.sec <= s.a + 0.25) {
+        // The sentence starts with the piece: the change belongs exactly on the join.
+        atJoin = false;
+        spots.push({ span: i, sec: s.a, reel: at, cam: c.cam });
+      } else {
+        const sec = toFrame(c.sec, fps);
+        spots.push({ span: i, sec, reel: at + sec - s.a, cam: c.cam });
+      }
+    });
+    if (atJoin) spots.push({ span: i, sec: s.a, reel: at, cam: null });
     at += s.b - s.a;
   });
+  spots.sort((x, y) => x.reel - y.reel);
 
   const switches = [];
-  let current = main;
+  let current = cams[0];
   let since = 0;
   spots.forEach((p) => {
-    const held = p.reel - since;
-    const want = p.join ? CAM_MIN_HOLD_SEC : current === main ? CAM_A_HOLD_SEC : CAM_B_HOLD_SEC;
-    if (held < want || total - p.reel < CAM_MIN_LAST_SEC) return;
-    current = current === main ? other : main;
+    const next = p.cam == null ? (current === cams[0] ? cams[1] : cams[0]) : p.cam;
+    if (next === current || p.reel - since < CAM_MIN_HOLD_SEC || total - p.reel < CAM_MIN_LAST_SEC) return;
+    current = next;
     since = p.reel;
-    switches.push(p);
+    switches.push({ span: p.span, sec: p.sec, cam: next });
   });
 
   const out = [];
-  current = main;
+  current = cams[0];
   spans.forEach((s, i) => {
     let from = s.a;
     const push = (to) => {
       if (to - from <= MIN_PIECE_SEC) return;
       // A camera that was not rolling here is never shown: stay on the one that was.
-      const camera = trackCovers(tracks[current], from, to) ? current : current === main ? other : main;
+      const covers = trackCovers(trackByIndex(layout.videoTracks, current), from, to);
+      const camera = covers ? current : current === cams[0] ? cams[1] : cams[0];
       const last = out[out.length - 1];
       if (last && last.camera === camera && Math.abs(last.endSec - from) < 0.001) last.endSec = to;
       else out.push({ startSec: from, endSec: to, camera });
@@ -589,7 +587,7 @@ function cameraPlan(segments, words, cams, layout, fps) {
     };
     switches.filter((p) => p.span === i).forEach((p) => {
       push(p.sec);
-      current = current === main ? other : main;
+      current = p.cam;
     });
     push(s.b);
   });
@@ -597,49 +595,35 @@ function cameraPlan(segments, words, cams, layout, fps) {
 }
 
 /**
- * everyTrackPieces() for a reel that switches between two cameras. The lower camera
- * track runs under the whole reel and the higher one is laid only while it is the
- * camera on show, so there is never a gap at a switch and an editor can move a
- * switch by dragging one clip edge.
- *
- * audioTrackIndex is the track that was transcribed: it is the reel's voice. A
- * camera's own scratch sound on any other track is left out, so the voice never
- * plays twice. wholeEdit: also bring B-roll, titles, music (the "Cut every track" box).
+ * What to place for a reel that uses two cameras, on the REEL's own tracks:
+ *   base   the lower camera track, under the whole reel -> V1
+ *   upper  the higher camera track, only while it is on show -> V2
+ *   voice  the audio track that was transcribed -> A1
+ * The lower camera never stops, so there is no gap at a change and an editor can move
+ * one by dragging a clip edge. voiceChannel: which channel of its file the voice is
+ * (null: use the file's sound as it is). Nothing else of the edit is brought along.
  */
-function multicamPieces(segments, plan, cams, layout, { audioTrackIndex, wholeEdit, fps } = {}) {
+function multicamPieces(segments, plan, cams, layout, { audioTrackIndex, fps } = {}) {
   // Where a clip lands in the reel is put on a frame too, like where it is cut.
   const onFrame = (p) => (p.atSec > 0.002 && exactFps(fps) ? { ...p, atSec: ms(toFrame(p.atSec, fps)) } : p);
-  const base = everyTrackPieces(segments, layout);
+  const all = everyTrackPieces(segments, layout);
+  const low = Math.min(cams[0], cams[1]);
   const top = Math.max(cams[0], cams[1]);
-  const everyCam = allCameraTracks(layout);
-  const camFiles = {};
-  everyCam.forEach((i) => usableClips(trackByIndex(layout.videoTracks, i)).forEach((c) => (camFiles[normPath(c.mediaPath)] = true)));
-  const voice = trackByIndex(layout.audioTracks, audioTrackIndex);
-  const voiceFiles = {};
-  usableClips(voice).forEach((c) => (voiceFiles[normPath(c.mediaPath)] = true));
-
-  const shown = everyTrackPieces(plan, layout).video.filter((p) => {
-    if (p.track !== top) return false;
-    let t = 0;
-    return plan.some((s) => {
-      const from = t;
-      t += s.endSec - s.startSec;
-      return s.camera === top && p.atSec >= from - 0.002 && p.atSec < t - 0.002;
-    });
-  });
+  const voiceClip = usableClips(trackByIndex(layout.audioTracks, audioTrackIndex))[0];
   return {
-    video: base.video
-      .filter((p) => p.track !== top && (cams.indexOf(p.track) !== -1 || (wholeEdit && everyCam.indexOf(p.track) === -1)))
-      .concat(shown)
-      .map(onFrame)
-      .sort((a, b) => a.track - b.track || a.atSec - b.atSec),
-    audio: base.audio.filter((p) => {
-      if (p.track === audioTrackIndex) return true;
-      const file = normPath(p.mediaPath);
-      if (voiceFiles[file]) return true; // the other channel of the same recording
-      return !!wholeEdit && !camFiles[file];
+    base: all.video.filter((p) => p.track === low).map(onFrame),
+    upper: everyTrackPieces(plan, layout).video.filter((p) => {
+      if (p.track !== top) return false;
+      let t = 0;
+      return plan.some((s) => {
+        const from = t;
+        t += s.endSec - s.startSec;
+        return s.camera === top && p.atSec >= from - 0.002 && p.atSec < t - 0.002;
+      });
     }).map(onFrame),
-    skipped: base.skipped,
+    voice: all.audio.filter((p) => p.track === audioTrackIndex).map(onFrame),
+    voiceChannel: voiceClip ? channelRank(layout, audioTrackIndex, voiceClip) : null,
+    upperIsB: top === cams[1],
   };
 }
 
