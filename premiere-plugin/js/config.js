@@ -85,8 +85,14 @@ function resolve({ env = process.env, file, userFile } = {}) {
   const bundled = file || readConfigFile();
   const user = userFile || readUserConfig();
 
+  // A backend address saved on this machine from before the backend moved is ignored,
+  // so the address shipped with this version is used. Any other saved address wins.
+  const plain = (url) => String(url || "").trim().replace(/\/+$/, "").toLowerCase();
+  const retired = (bundled.retiredBackendUrls || []).map(plain);
+  const userUrl = retired.includes(plain(user.backendUrl)) ? "" : user.backendUrl;
+
   const backendUrl = String(
-    env.ISTV_BACKEND_URL || user.backendUrl || bundled.backendUrl || DEFAULT_BACKEND_URL
+    env.ISTV_BACKEND_URL || userUrl || bundled.backendUrl || DEFAULT_BACKEND_URL
   ).replace(/\/+$/, "");
 
   // The user layer is checked BEFORE the bundled one: a published bundle has no

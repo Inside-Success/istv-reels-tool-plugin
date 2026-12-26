@@ -1,5 +1,6 @@
 {
-  "backendUrl": "https://istv-reels-tool-plugin.onrender.com",
+  "backendUrl": "https://reels-tool.insidesuccess.ai",
+  "retiredBackendUrls": ["https://istv-reels-tool-plugin.onrender.com"],
   "canvas": {
     "width": 1080,
     "height": 1920

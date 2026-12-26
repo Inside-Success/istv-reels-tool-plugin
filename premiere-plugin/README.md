@@ -94,7 +94,7 @@ site. A failed build does not replace the current latest release.
 ```bash
 npm install                    # dev only — fetches the vendoring helper's deps
 npm run vendor                 # fetch FFmpeg for Windows + both Macs (~400 MB, once)
-node tools/build.mjs --backend-url https://istv-reels-tool-plugin.onrender.com
+node tools/build.mjs --backend-url https://reels-tool.insidesuccess.ai
 ```
 That writes/overwrites **one update zip per platform** in `dist/`, so an editor
 downloads ~40–60 MB instead of a combined bundle:

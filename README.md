@@ -59,7 +59,7 @@ Latest release downloads:
 cd premiere-plugin
 npm install                       # build-time only
 npm run vendor                    # fetch FFmpeg for Windows + both Macs (once)
-node tools/build.mjs --backend-url https://istv-reels-tool-plugin.onrender.com
+node tools/build.mjs --backend-url https://reels-tool.insidesuccess.ai
 ```
 That writes three zips to `premiere-plugin/dist/` — Windows x64, Apple Silicon,
 and Intel Mac. Send each editor the one for their machine; they unzip and

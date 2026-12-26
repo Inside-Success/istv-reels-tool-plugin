@@ -8,7 +8,7 @@
   two different ways and get different contents, so this now just forwards.
 
   Usage:
-    ./installer/package.ps1 -BackendUrl "https://istv-reels-tool-plugin.onrender.com"
+    ./installer/package.ps1 -BackendUrl "https://reels-tool.insidesuccess.ai"
     ./installer/package.ps1 -BackendUrl "https://..." -Targets win32-x64
     ./installer/package.ps1 -AllowLocalhost          # dev/test bundle only
 
