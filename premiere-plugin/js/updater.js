@@ -44,7 +44,9 @@ function request(url, onResponse, redirects = 0) {
       reject(new Error("Update download redirected outside GitHub."));
       return;
     }
-    const req = https.get(parsed, {
+    // Pass text, not the URL object: inside Premiere `URL` is the browser's class,
+    // which the panel's Node does not recognise, so https.get would throw.
+    const req = https.get(parsed.href, {
       headers: { "User-Agent": "ISTV-Reel-Tool-Updater", Accept: "application/vnd.github+json" },
       timeout: 20000,
     }, (res) => {

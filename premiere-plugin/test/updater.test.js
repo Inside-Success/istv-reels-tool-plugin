@@ -34,3 +34,40 @@ test("accepts only the exact release asset with a SHA-256 digest", () => {
   assert.throws(() => updater.selectAsset({ tag_name: "v1.2.4", assets: [{ ...good, digest: null }] }, "mac-arm64"));
   assert.throws(() => updater.selectAsset({ tag_name: "v1.2.4", assets: [{ ...good, browser_download_url: "https://example.com/update.zip" }] }, "mac-arm64"));
 });
+
+test("works with the browser's URL class, as inside Premiere", async () => {
+  const https = require("node:https");
+  const { EventEmitter } = require("node:events");
+  const NodeURL = globalThis.URL;
+  const realGet = https.get;
+  // Chromium's URL has the same getters but none of Node's internals.
+  class BrowserURL {
+    #url;
+    constructor(value, base) { this.#url = new NodeURL(String(value), base && String(base)); }
+    get href() { return this.#url.href; }
+    get protocol() { return this.#url.protocol; }
+    get hostname() { return this.#url.hostname; }
+    toString() { return this.#url.href; }
+  }
+  const asked = [];
+  globalThis.URL = BrowserURL;
+  https.get = (target, options, onResponse) => {
+    asked.push(target);
+    const res = new EventEmitter();
+    res.statusCode = 200;
+    process.nextTick(() => {
+      onResponse(res);
+      res.emit("data", JSON.stringify({ tag_name: "v0.0.1", assets: [] }));
+      res.emit("end");
+    });
+    return new EventEmitter();
+  };
+  try {
+    const info = await updater.checkForUpdate();
+    assert.equal(info.available, false);
+    assert.equal(typeof asked[0], "string");
+  } finally {
+    globalThis.URL = NodeURL;
+    https.get = realGet;
+  }
+});
